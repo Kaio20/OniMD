@@ -26,7 +26,7 @@ Click a task checkbox in Live to toggle it. Completed task text appears struck t
 
 ## Obsidian syntax
 
-Live supports `==highlights==`, `%%comments%%`, tasks and local note links such as `[[Project Plan|Plan]]`. Click or tap a rendered link to open the note. For relative note paths, OniMD looks next to the current file and then in its documents folder. A `#Heading` suffix jumps to a heading. When typing a line consisting only of hyphens, additional hyphens collapse to `---`. A leading space keeps the line literal.
+Live supports `==highlights==`, `%%comments%%`, tasks and local note links such as `[[Project Plan|Plan]]`. Click or tap a rendered link to open the note. For relative note paths, OniMD looks next to the current file and then in its documents folder. A `#Heading` suffix jumps to a heading. When typing a line consisting only of hyphens, additional hyphens collapse to `---`. A leading space keeps the line literal. Typing `(`, `[`, `{`, `"`, `'` or a backtick also inserts its partner and leaves the cursor inside the pair. Typing the closing character again steps over the one already there, and Backspace removes both halves of a pair you have not filled in. An apostrophe inside a word stays a single quote.
 
 ## Documents
 

@@ -32,6 +32,7 @@ On macOS, use Command in place of Ctrl for the shortcuts below.
 - **Page Up / Page Down** moves by a page.
 - **Backspace / Delete** removes text backward / forward.
 - **Ctrl+Backspace / Ctrl+Delete** removes a word backward / forward.
+- **() [] {} "" '' and a backtick** close themselves with the cursor between the pair. Typing the closing character again steps over it. **Backspace** removes both halves of a pair you have not filled in.
 - **Enter** continues a list. **Shift+Enter** inserts a plain line break.
 - **Tab / Shift+Tab** indents / outdents a list item.
 

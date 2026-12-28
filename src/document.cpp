@@ -294,9 +294,10 @@ void Document::replace(std::string_view value, EditGroup group)
     replaceRange(selectionStart(), selectionEnd(), value, {}, false, group);
 }
 
-void Document::replaceAt(Position begin, Position end, std::string_view value, Position offsetAfter, bool keepSelection)
+void Document::replaceAt(Position begin, Position end, std::string_view value, Position offsetAfter,
+                         bool keepSelection, EditGroup group)
 {
-    replaceRange(begin, end, value, offsetAfter, keepSelection);
+    replaceRange(begin, end, value, offsetAfter, keepSelection, group);
 }
 
 void Document::erase(Position begin, Position end, EditGroup group)

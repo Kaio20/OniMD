@@ -56,7 +56,8 @@ struct Document {
     void move(Position offset, bool extend = false);
     void replace(std::string_view value, EditGroup group = EditGroup::separate);
     void replaceAt(Position begin, Position end, std::string_view value,
-                   Position offsetAfter, bool keepSelection = false);
+                   Position offsetAfter, bool keepSelection = false,
+                   EditGroup group = EditGroup::separate);
     void erase(Position begin, Position end, EditGroup group = EditGroup::separate);
     void finishEditGroup();
     void undo();

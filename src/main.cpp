@@ -1037,6 +1037,8 @@ private:
     bool colorSelected = false;
     bool dragging = false;
     bool revealCursor = true;
+    // Start of a pair the editor closed by itself, so Backspace can take both.
+    std::optional<Document::Position> autoPair;
     bool showCounts = true;
     bool showHistory = true;
 #ifdef _WIN32
@@ -1677,6 +1679,42 @@ void App::activate(std::size_t index)
     }
 }
 
+// Typing one of these opens the matching partner right behind the cursor.
+char pairCloser(char typed)
+{
+    switch (typed) {
+        case '(': return ')';
+        case '[': return ']';
+        case '{': return '}';
+        case '"': return '"';
+        case '\'': return '\'';
+        case '`': return '`';
+        default: return 0;
+    }
+}
+
+// Typing one of these closes a pair that is already open under the cursor.
+char pairOpener(char typed)
+{
+    switch (typed) {
+        case ')': return '(';
+        case ']': return '[';
+        case '}': return '{';
+        case '"': return '"';
+        case '\'': return '\'';
+        case '`': return '`';
+        default: return 0;
+    }
+}
+
+// True when the two characters at offset are a pair with nothing inside, like () or "".
+bool emptyPair(const Document& doc, Document::Position offset)
+{
+    if (offset + 1 >= doc.text.size()) return false;
+    const auto closer = pairCloser(doc.text[offset]);
+    return closer != 0 && doc.text[offset + 1] == closer;
+}
+
 void App::insertText(std::string_view input, Document::EditGroup group)
 {
     if (tab().referenceDoc) return;
@@ -1686,6 +1724,26 @@ void App::insertText(std::string_view input, Document::EditGroup group)
     const auto row = doc.rowAt(begin);
     const auto start = doc.lines[row];
     const auto line = doc.line(row);
+    if (begin == end && input.size() == 1) {
+        const char typed = input.front();
+        // A quote inside a word is an apostrophe, so "don't" stays a plain quote.
+        const bool apostrophe = (typed == '\'' || typed == '"') && begin > 0 &&
+            (std::isalnum(static_cast<unsigned char>(doc.text[begin - 1])) || doc.text[begin - 1] == '\'');
+        if (const auto closer = apostrophe ? '\0' : pairCloser(typed)) {
+            doc.replaceAt(begin, end, std::string{typed, closer}, 1, false, Document::EditGroup::typing);
+            markChanged();
+            autoPair = begin;
+            return;
+        }
+        // Typing the closing character again just steps over the one already there.
+        if (const auto opener = pairOpener(typed); opener && begin > 0 && doc.text[begin - 1] == opener &&
+            begin < doc.text.size() && doc.text[begin] == typed) {
+            doc.move(begin + 1);
+            tab().desiredColumn.reset();
+            revealCursor = true;
+            return;
+        }
+    }
     if (!doc.codeLines[row] && end <= start + line.size() && !input.empty() &&
         input.find_first_not_of('-') == std::string_view::npos) {
         auto updated = std::string(line);
@@ -1708,6 +1766,7 @@ void App::insertText(std::string_view input, Document::EditGroup group)
 void App::markChanged()
 {
     writing = {};
+    autoPair.reset();
     undoHistoryFirst = false;
     tab().desiredColumn.reset();
     tab().edited(Clock::now());
@@ -3920,8 +3979,20 @@ void App::shortcut(SDL_Keysym key)
         auto begin = document().selectionStart();
         auto end = document().selectionEnd();
         if (begin == end) {
-            if (key.sym == SDLK_BACKSPACE) begin = command ? document().previousWord(begin) : document().previous(begin);
-            else end = command ? document().nextWord(end) : document().next(end);
+            const auto caret = begin;
+            if (key.sym == SDLK_BACKSPACE) {
+                begin = command ? document().previousWord(caret) : document().previous(caret);
+                // Removing one half of a pair the editor closed also removes the other half.
+                if (!command && autoPair && emptyPair(document(), *autoPair) &&
+                    (caret == *autoPair + 1 || caret == *autoPair + 2)) {
+                    begin = *autoPair;
+                }
+            } else {
+                end = command ? document().nextWord(caret) : document().next(caret);
+                if (!command && autoPair && emptyPair(document(), *autoPair) && caret == *autoPair) {
+                    end = caret + 2;
+                }
+            }
         }
         if (begin != end) {
             const auto group = command || document().hasSelection() ? Document::EditGroup::separate :
