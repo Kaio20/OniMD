@@ -12,6 +12,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <chrono>
 #include <cstdint>
@@ -104,6 +105,60 @@ constexpr std::array formats{
     Format{"%%Comment%%", "%%", "%%"},
 };
 
+// Emoji and other symbols live outside the editor typeface. These system faces
+// are opened one at a time, only once a character needs one. A build for a
+// platform without a symbol font can ship "emoji.ttf" next to the other fonts.
+const std::vector<std::string>& systemSymbolFonts()
+{
+    static const std::vector<std::string> paths = [] {
+#ifdef _WIN32
+        const auto* root = SDL_getenv("SystemRoot");
+        const std::string windows = root && *root ? root : "C:\\Windows";
+        return std::vector<std::string>{windows + "\\Fonts\\seguiemj.ttf", windows + "\\Fonts\\seguisym.ttf"};
+#elif defined(__APPLE__)
+        return std::vector<std::string>{"/System/Library/Fonts/Apple Color Emoji.ttc",
+                                        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"};
+#else
+        return std::vector<std::string>{"/usr/share/fonts/noto/NotoEmoji-Regular.ttf",
+                                        "/usr/share/fonts/truetype/noto/NotoSansEmoji-Regular.ttf",
+                                        "/usr/share/fonts/TTF/NotoEmoji-Regular.ttf",
+                                        "/usr/share/fonts/truetype/freefont/FreeSans.ttf"};
+#endif
+    }();
+    return paths;
+}
+
+std::size_t utf8SequenceLength(char first)
+{
+    const auto byte = static_cast<unsigned char>(first);
+    if (byte < 0x80) return 1;
+    if ((byte & 0xE0) == 0xC0) return 2;
+    if ((byte & 0xF0) == 0xE0) return 3;
+    if ((byte & 0xF8) == 0xF0) return 4;
+    return 1;
+}
+
+std::uint32_t utf8Codepoint(std::string_view value, std::size_t offset)
+{
+    const auto length = utf8SequenceLength(value[offset]);
+    if (length == 1) return static_cast<unsigned char>(value[offset]);
+    std::uint32_t codepoint = static_cast<unsigned char>(value[offset]) & (0xFFu >> (length + 1));
+    for (std::size_t index = 1; index < length && offset + index < value.size(); ++index) {
+        codepoint = (codepoint << 6) | (static_cast<unsigned char>(value[offset + index]) & 0x3Fu);
+    }
+    return codepoint;
+}
+
+bool glyphProvided(TTF_Font* face, std::uint32_t codepoint)
+{
+    if (!face) return false;
+#if SDL_TTF_VERSION_ATLEAST(2, 20, 0)
+    return TTF_GlyphIsProvided32(face, static_cast<Uint32>(codepoint)) != 0;
+#else
+    return codepoint <= 0xFFFF && TTF_GlyphIsProvided(face, static_cast<Uint16>(codepoint)) != 0;
+#endif
+}
+
 struct Canvas {
     using Font = std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)>;
     using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)>;
@@ -120,6 +175,14 @@ struct Canvas {
     float baselineScale;
     std::map<std::pair<int, int>, Font> fonts;
     std::map<PhosphorIcons::Icon, Texture> icons;
+    // Symbol faces stay closed until a character needs one, so a twelve megabyte
+    // system emoji font never slows down startup.
+    std::map<std::pair<int, int>, std::vector<Font>> symbolFaces;
+    std::map<std::pair<int, int>, std::size_t> symbolTried;
+    std::map<std::pair<int, int>, std::map<std::uint32_t, TTF_Font*>> glyphFaces;
+    // Emoji a little smaller than the text sit inside the line padding.
+    static constexpr float symbolScale = 0.9f;
+    static constexpr float missingScale = 0.45f;
 
     TTF_Font* font(int size, int style = TTF_STYLE_NORMAL)
     {
@@ -136,37 +199,193 @@ struct Canvas {
         return fonts.emplace(key, std::move(face)).first->second.get();
     }
 
-    float width(std::string_view value, int size, int style = TTF_STYLE_NORMAL)
+    std::vector<std::string> symbolPaths() const
     {
-        int result = 0;
-        if (!value.empty()) {
-            if (auto* face = font(size, style)) {
-                TTF_SizeUTF8(face, std::string(value).c_str(), &result, nullptr);
+        std::vector<std::string> paths;
+        const auto folder = fs::u8path(typeface).parent_path();
+        for (const auto* name : {"emoji.ttf", "NotoEmoji-Regular.ttf", "NotoColorEmoji.ttf"}) {
+            paths.push_back((folder / name).u8string());
+        }
+        const auto& system = systemSymbolFonts();
+        paths.insert(paths.end(), system.begin(), system.end());
+        return paths;
+    }
+
+    // Opens fallback faces in order until one carries the character, and remembers
+    // the answer for every code point, including the ones nothing can draw.
+    TTF_Font* symbolFace(std::uint32_t codepoint, int size, int style)
+    {
+        const auto key = std::make_pair(size, style);
+        auto& cache = glyphFaces[key];
+        if (const auto known = cache.find(codepoint); known != cache.end()) return known->second;
+        auto& faces = symbolFaces[key];
+        auto& tried = symbolTried[key];
+        TTF_Font* face = nullptr;
+        for (auto& opened : faces) {
+            if (!glyphProvided(opened.get(), codepoint)) continue;
+            face = opened.get();
+            break;
+        }
+        if (!face) {
+            const auto paths = symbolPaths();
+            const auto points = std::max(1, static_cast<int>(std::lround(size * supersampling * sizeScale * symbolScale)));
+            while (!face && tried < paths.size()) {
+                std::error_code error;
+                if (!fs::exists(fs::u8path(paths[tried]), error)) {
+                    ++tried;
+                    continue;
+                }
+                Font opened(TTF_OpenFont(paths[tried++].c_str(), points), TTF_CloseFont);
+                if (!opened) continue;
+                TTF_SetFontStyle(opened.get(), style);
+                TTF_SetFontHinting(opened.get(), TTF_HINTING_LIGHT_SUBPIXEL);
+                auto* candidate = faces.emplace_back(std::move(opened)).get();
+                if (glyphProvided(candidate, codepoint)) face = candidate;
             }
         }
+        cache.emplace(codepoint, face);
+        return face;
+    }
+
+    // Joiners, selectors and skin tone modifiers only describe the symbol before
+    // them. No font draws them alone, so they stay invisible and cost no width.
+    static bool ignorableSymbol(std::uint32_t codepoint)
+    {
+        return codepoint == 0x200D || codepoint == 0xFE0E || codepoint == 0xFE0F
+            || (codepoint >= 0x1F3FB && codepoint <= 0x1F3FF);
+    }
+
+    struct Run { std::string_view text; TTF_Font* face; };
+
+    bool needsSymbol(std::string_view value, TTF_Font* primary) const
+    {
+        for (std::size_t offset = 0; offset < value.size(); offset += utf8SequenceLength(value[offset])) {
+            const auto codepoint = utf8Codepoint(value, offset);
+            if (codepoint >= 0x80 && (ignorableSymbol(codepoint) || !glyphProvided(primary, codepoint))) return true;
+        }
+        return false;
+    }
+
+    std::vector<Run> runs(std::string_view value, int size, int style, TTF_Font* primary)
+    {
+        std::vector<Run> result;
+        TTF_Font* face = primary;
+        std::size_t begin = 0;
+        for (std::size_t offset = 0; offset < value.size();) {
+            const auto codepoint = utf8Codepoint(value, offset);
+            const auto stop = offset + utf8SequenceLength(value[offset]);
+            if (ignorableSymbol(codepoint)) {
+                if (offset > begin) result.push_back({value.substr(begin, offset - begin), face});
+                begin = stop;
+                offset = stop;
+                continue;
+            }
+            auto* current = codepoint < 0x80 || glyphProvided(primary, codepoint)
+                ? primary : symbolFace(codepoint, size, style);
+            if (current != face) {
+                result.push_back({value.substr(begin, offset - begin), face});
+                begin = offset;
+                face = current;
+            }
+            offset = stop;
+        }
+        result.push_back({value.substr(begin), face});
+        return result;
+    }
+
+    float glyphWidth(std::string_view value, TTF_Font* face) const
+    {
+        int result = 0;
+        if (face) TTF_SizeUTF8(face, std::string(value).c_str(), &result, nullptr);
         return static_cast<float>(result) / supersampling;
+    }
+
+    float width(std::string_view value, int size, int style = TTF_STYLE_NORMAL)
+    {
+        auto* primary = font(size, style);
+        if (value.empty() || !primary) return 0;
+        if (!needsSymbol(value, primary)) return glyphWidth(value, primary);
+        float total = 0;
+        for (const auto& run : runs(value, size, style, primary)) {
+            total += run.face ? glyphWidth(run.text, run.face) : missingWidth(run.text, size);
+        }
+        return total;
     }
 
     float text(std::string_view value, float x, float y, int size, SDL_Color color,
                int style = TTF_STYLE_NORMAL)
     {
-        if (value.empty()) return 0;
-        auto* face = font(size, style);
-        if (!face) return 0;
-
-        Surface pixels(TTF_RenderUTF8_Blended(face, std::string(value).c_str(), color), SDL_FreeSurface);
-        if (!pixels) return 0;
-        if (baselineScale > 0) {
-            y += baselineScale * size - static_cast<float>(TTF_FontAscent(face)) / supersampling;
+        auto* primary = font(size, style);
+        if (value.empty() || !primary) return 0;
+        const auto baseline = baselineScale > 0 ? y + baselineScale * size
+            : y + static_cast<float>(TTF_FontAscent(primary)) / supersampling;
+        float advance = 0;
+        if (!needsSymbol(value, primary)) {
+            advance = render(value, primary, x, baseline, color);
+        } else {
+            for (const auto& run : runs(value, size, style, primary)) {
+                if (run.face) advance += render(run.text, run.face, x + advance, baseline, color);
+                else advance += missingRender(run.text, x + advance, baseline, size, color);
+            }
         }
+        return advance;
+    }
+
+    float render(std::string_view value, TTF_Font* face, float x, float baseline, SDL_Color ink)
+    {
+        Surface pixels(TTF_RenderUTF8_Blended(face, std::string(value).c_str(), ink), SDL_FreeSurface);
+        if (!pixels) return 0;
+        const SDL_FRect target{x, baseline - static_cast<float>(TTF_FontAscent(face)) / supersampling,
+                               static_cast<float>(pixels->w) / supersampling,
+                               static_cast<float>(pixels->h) / supersampling};
         Texture texture(SDL_CreateTextureFromSurface(renderer, pixels.get()), SDL_DestroyTexture);
-        const SDL_FRect target{x, y, static_cast<float>(pixels->w) / supersampling,
-                              static_cast<float>(pixels->h) / supersampling};
         if (texture) {
             SDL_SetTextureScaleMode(texture.get(), SDL_ScaleModeLinear);
             SDL_RenderCopyF(renderer, texture.get(), nullptr, &target);
         }
         return target.w;
+    }
+
+    static std::string missingLabel(std::uint32_t codepoint)
+    {
+        char label[16];
+        const auto length = std::snprintf(label, sizeof(label), "%X", codepoint);
+        return length > 0 ? std::string(label, static_cast<std::size_t>(length)) : std::string{"?"};
+    }
+
+    int missingSize(int size) const { return std::max(9, static_cast<int>(std::lround(size * missingScale))); }
+
+    // Nothing on this system draws the character, so show its code point in a box
+    // instead of an empty gap the cursor appears to vanish into.
+    float missingWidth(std::string_view value, int size)
+    {
+        auto* face = font(missingSize(size));
+        float total = 0;
+        for (std::size_t offset = 0; offset < value.size(); offset += utf8SequenceLength(value[offset])) {
+            total += std::max(glyphWidth(missingLabel(utf8Codepoint(value, offset)), face) + 7.f, size * 0.62f);
+        }
+        return total;
+    }
+
+    float missingRender(std::string_view value, float x, float baseline, int size, SDL_Color ink)
+    {
+        const auto labelSize = missingSize(size);
+        auto* face = font(labelSize);
+        const auto height = std::max(10, static_cast<int>(std::lround(size * 0.66f)));
+        float advance = 0;
+        for (std::size_t offset = 0; offset < value.size(); offset += utf8SequenceLength(value[offset])) {
+            const auto code = missingLabel(utf8Codepoint(value, offset));
+            const auto codeWidth = glyphWidth(code, face);
+            const auto span = std::max(codeWidth + 7.f, size * 0.62f);
+            const SDL_Rect box{static_cast<int>(x + advance) + 1, static_cast<int>(baseline) - height,
+                               static_cast<int>(span) - 2, height};
+            color(ink);
+            SDL_RenderDrawRect(renderer, &box);
+            render(code, face, x + advance + (span - codeWidth) / 2.f,
+                   baseline - static_cast<float>(height) * 0.22f, ink);
+            advance += span;
+        }
+        return advance;
     }
 
     void icon(PhosphorIcons::Icon id, int x, int y, SDL_Color ink)

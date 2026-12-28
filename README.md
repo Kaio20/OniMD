@@ -54,6 +54,8 @@ Edit Background, Text or Highlight with a hex value or open the picker using the
 
 Choose **Editor font** in Settings to switch between Noto Sans, Roboto Mono, IBM Plex Sans, Roboto, Playwrite England Joined, ABeeZee, and Neuton. The choice is saved between sessions. Noto Sans is the default editor font and the font used for the app interface. All seven fonts work offline.
 
+Emoji and other symbols outside the editor font are drawn from a system symbol font, such as Segoe UI Emoji on Windows, Apple Color Emoji on macOS, or a Noto Emoji font on Linux. That font is opened the first time a document needs it, never at startup, so the editor stays light. Any system that has no symbol font left falls back to a small box with the code point, so a character is never an empty gap. To carry emoji on such a system, drop an `emoji.ttf` next to the fonts beside the executable and it is used first.
+
 ## Focus mode
 
 Press F10 or choose Enter focus mode in Settings to hide the toolbar and sidebar. Press F11 or use the fullscreen button in Settings to toggle fullscreen. The settings gear stays in the upper-right corner. Choose Exit focus mode or press Esc to restore the previous layout.
