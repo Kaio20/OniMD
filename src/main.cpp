@@ -3575,6 +3575,10 @@ void App::shortcut(SDL_Keysym key)
     }
     if (command) {
         switch (key.sym) {
+        case SDLK_q:
+            // Ctrl+Q shows the sidebar again; Command+Q stays free for the system quit.
+            if (key.mod & KMOD_CTRL) action(Action::sidebar);
+            return;
         case SDLK_f: openSearch(); return;
         case SDLK_n: newDocument(); return;
         case SDLK_o: openDialog(); return;

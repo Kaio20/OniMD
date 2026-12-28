@@ -14,6 +14,7 @@ On macOS, use Command in place of Ctrl for the shortcuts below.
 - **F2** renames the active file or the selected entry in Files.
 - **F10** toggles Focus mode.
 - **F11** toggles Fullscreen.
+- **Ctrl+Q** shows or hides the sidebar.
 - **Esc** dismisses a dialog, closes Find, or leaves Focus mode.
   In the editor, Esc opens the app’s close flow.
 
