@@ -1,0 +1,80 @@
+#pragma once
+
+#include "markdown_list.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+struct Document {
+    using Position = std::size_t;
+    enum class EditGroup { separate, typing, backspace, deleteForward };
+    struct Statistics {
+        Position characters = 0;
+        Position words = 0;
+    };
+    struct Change {
+        Position at;
+        std::string removed;
+        std::string inserted;
+        Position cursorBefore;
+        Position anchorBefore;
+        Position cursorAfter;
+        Position anchorAfter;
+    };
+
+    std::string text;
+    std::vector<Position> lines{0};
+    std::vector<bool> codeLines{false};
+    std::vector<bool> fenceLines{false};
+    std::vector<std::vector<std::pair<Position, Position>>> commentRanges{1};
+    std::vector<std::optional<ListItem>> listItems{std::nullopt};
+    std::filesystem::path path;
+    Position cursor = 0;
+    Position anchor = 0;
+    std::vector<Change> undoHistory;
+    std::vector<Change> redoHistory;
+
+    Position selectionStart() const { return std::min(cursor, anchor); }
+    Position selectionEnd() const { return std::max(cursor, anchor); }
+    bool hasSelection() const { return cursor != anchor; }
+    std::string_view selected() const;
+    Statistics statistics() const;
+    std::string_view line(Position row) const;
+    Position rowAt(Position offset) const;
+    Position previous(Position offset) const;
+    Position next(Position offset) const;
+    Position previousWord(Position offset) const;
+    Position nextWord(Position offset) const;
+    std::pair<Position, Position> wordAt(Position offset) const;
+    std::pair<Position, Position> writingWordAt(Position offset) const;
+    void move(Position offset, bool extend = false);
+    void replace(std::string_view value, EditGroup group = EditGroup::separate);
+    void replaceAt(Position begin, Position end, std::string_view value,
+                   Position offsetAfter, bool keepSelection = false);
+    void erase(Position begin, Position end, EditGroup group = EditGroup::separate);
+    void finishEditGroup();
+    void undo();
+    void redo();
+    void reset(std::string value = {}, std::filesystem::path file = {});
+
+private:
+    mutable std::optional<Statistics> cachedStatistics;
+    EditGroup lastGroup = EditGroup::separate;
+    std::chrono::steady_clock::time_point lastGroupedEdit{};
+    void indexLines();
+    void replaceRange(Position begin, Position end, std::string_view value,
+                      std::optional<Position> offsetAfter = {}, bool keepSelection = false,
+                      EditGroup group = EditGroup::separate);
+};
+
+bool isHorizontalRule(std::string_view line);
+std::string normalizeText(std::string_view input);
+bool readMarkdown(const std::filesystem::path& file, std::string& contents);
+bool writeMarkdown(const std::filesystem::path& file, const std::string& contents);
+bool writeFileAtomically(const std::filesystem::path& file, const std::string& contents, bool keepBackup);

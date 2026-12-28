@@ -1,0 +1,38 @@
+# Credits
+
+## OniMD
+
+Thanks to the OniMD contributors and everyone who tests the editor
+and reports issues.
+
+## Libraries and icons
+
+- **SDL2** provides windowing, rendering and input.
+  [SDL project](https://www.libsdl.org/)
+- **SDL2_ttf** provides TrueType and OpenType text rendering.
+  [SDL_ttf project](https://github.com/libsdl-org/SDL_ttf)
+- **Phosphor Regular** provides the toolbar and dialog icons.
+  Copyright (c) 2020–2021 Phosphor Icons. MIT license.
+  [Phosphor Icons](https://phosphoricons.com/)
+
+## Color palettes
+
+- **Catppuccin Latte** is a palette from the Catppuccin project.
+  [Catppuccin palette](https://catppuccin.com/palette/)
+- **Solarized Light** is based on Ethan Schoonover’s Solarized palette.
+  [Solarized](https://ethanschoonover.com/solarized/)
+
+## Fonts
+
+- **Noto Sans**, **Roboto Mono**, **IBM Plex Sans**, **Roboto**, **Playwrite England Joined**, **ABeeZee**, and **Neuton** ship under the SIL Open Font License. Their license files are in the fonts folder beside OniMD.
+
+## Writing suggestions
+
+- **WordNet 3.0** supplies English words and synonyms. Copyright 2006 by Princeton University.
+  [WordNet license](https://wordnet.princeton.edu/license-and-commercial-use)
+- **OpenThesaurus** supplies German words and synonyms. The adapted data is licensed under CC BY-SA 4.0.
+  [OpenThesaurus](https://www.openthesaurus.de/about/download)
+- **WikDict / FreeDict** supplies German–English translations from Wiktionary via DBnary. The adapted data is licensed under CC BY-SA 4.0.
+  [WikDict](https://www.wikdict.com/page/download)
+- **Left** by Hundred Rabbits inspired the completion and synonym keyboard controls.
+  [Left manual](https://100r.co/site/left_electron.html)

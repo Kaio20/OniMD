@@ -1,0 +1,16 @@
+WikDict / FreeDict English–German and German–English dictionaries
+Edition 2026.11.26, maintained by Karl Bartel
+https://www.wikdict.com/page/download
+https://download.wikdict.com/dictionaries/tei/recommended/eng-deu.tei
+https://download.wikdict.com/dictionaries/tei/recommended/deu-eng.tei
+
+Base data by Wiktionary contributors via DBnary.
+https://www.wiktionary.org/
+https://kaiko.getalp.org/about-dbnary/
+
+Licensed under Creative Commons Attribution-ShareAlike 4.0 International.
+https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+Adapted for OniMD by extracting headwords and their translation equivalents into
+UTF-8 TSV files, collapsing whitespace and removing duplicate equivalents.
+The adapted data in de-en.tsv and en-de.tsv is licensed under the same license.

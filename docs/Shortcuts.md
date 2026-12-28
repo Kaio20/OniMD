@@ -1,0 +1,69 @@
+# Shortcuts
+
+On macOS, use Command in place of Ctrl for the shortcuts below.
+
+## Files and views
+
+- **Ctrl+N** creates an unsaved tab. The plus below Files does the same.
+- **Ctrl+O** opens the file and folder chooser.
+- **Ctrl+S** saves the active document.
+- **Ctrl+Shift+S** chooses another save location.
+- **Ctrl+W** closes the active tab.
+- **Ctrl+Shift+W** closes all tabs.
+- **Ctrl+Tab / Ctrl+Shift+Tab** switches to the next / previous tab.
+- **F2** renames the active file or the selected entry in Files.
+- **F10** toggles Focus mode.
+- **F11** toggles Fullscreen.
+- **Esc** dismisses a dialog, closes Find, or leaves Focus mode.
+  In the editor, Esc opens the app’s close flow.
+
+## Editing and navigation
+
+- **Ctrl+A** selects all.
+- **Ctrl+C / Ctrl+X / Ctrl+V** copies, cuts, or pastes.
+- **Ctrl+Z** undoes an edit or restores a recently cleared file entry.
+- **Ctrl+Y / Ctrl+Shift+Z** redoes an edit.
+- **Ctrl+B / Ctrl+I** applies bold or italic.
+- **Arrow keys** move the cursor. Hold **Shift** to select.
+- **Ctrl+Left / Ctrl+Right** moves by word.
+- **Home / End** moves to the start / end of the line.
+- **Ctrl+Home / Ctrl+End** moves to the start / end of the document.
+- **Page Up / Page Down** moves by a page.
+- **Backspace / Delete** removes text backward / forward.
+- **Ctrl+Backspace / Ctrl+Delete** removes a word backward / forward.
+- **Enter** continues a list. **Shift+Enter** inserts a plain line break.
+- **Tab / Shift+Tab** indents / outdents a list item.
+
+## Writing suggestions
+
+- **Tab** accepts the completion while Writing suggestions is open.
+- **Shift+Tab** highlights the next synonym or translation. Release **Shift** to replace the word.
+- Click a completion, synonym, or translation to insert it. Suggestions apply to the word at the caret or the selection.
+
+## Find
+
+- **Ctrl+F** opens Find.
+- **Enter / Shift+Enter** jumps to the next / previous result in Find.
+- **Down / Up** also moves between results in the Find field.
+- **F3 / Shift+F3** finds the next / previous result while Find is open.
+
+## File browser and dialogs
+
+- **Ctrl+L** selects the address field in the OniMD file browser.
+- **Tab** switches between address and filename.
+- **Enter** opens the typed address or accepts the current selection.
+- **Page Up / Page Down** scrolls the file list.
+- **Backspace** goes up one folder when a text field is inactive.
+- **Enter** applies an inline rename. **Esc** cancels it.
+- **Left / Right** chooses an action in confirmation dialogs.
+- **Enter / Esc** confirms / cancels most dialogs.
+
+## Touch and controller
+
+- Tap the **X** on a tab to close or hide it.
+- Touch and hold a file row to rename it.
+- Touch and hold text to select it and show the clipboard menu.
+- In the OniMD file browser, **D-pad** navigates and **A / B**
+  confirms / cancels. **Right shoulder** changes the focused field.
+- In the color picker, **D-pad** moves between swatches and
+  **A / B** applies / cancels.
