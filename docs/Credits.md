@@ -1,9 +1,13 @@
-# Credits
+# Credits & license
 
 ## OniMD
 
 Thanks to the OniMD contributors and everyone who tests the editor
 and reports issues.
+
+OniMD uses the **GNU Affero General Public License, version 3 (AGPL-3.0)**.
+
+[GitHub repository](https://github.com/Kaio20/OniMD) · [License text](https://github.com/Kaio20/OniMD/blob/main/LICENSE)
 
 ## Libraries and icons
 
@@ -28,6 +32,10 @@ and reports issues.
 
 ## Writing suggestions
 
+- **Hunspell 1.7.3** checks spelling offline. The upstream source archive is in the vendor folder.
+  [Hunspell release](https://github.com/hunspell/hunspell/releases/tag/v1.7.3)
+- The German spelling dictionary is **igerman98 / frami**. The US English dictionary is based on **SCOWL**. Their notices ship in the dictionaries/spelling folder.
+  [LibreOffice dictionaries](https://github.com/LibreOffice/dictionaries)
 - **WordNet 3.0** supplies English words and synonyms. Copyright 2006 by Princeton University.
   [WordNet license](https://wordnet.princeton.edu/license-and-commercial-use)
 - **OpenThesaurus** supplies German words and synonyms. The adapted data is licensed under CC BY-SA 4.0.

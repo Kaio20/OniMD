@@ -4,6 +4,7 @@
 #include "theme.hpp"
 #include "phosphor_icons.hpp"
 #include "writing_dictionary.hpp"
+#include "spelling_dictionary.hpp"
 
 #include <SDL.h>
 #include <SDL_ttf.h>
@@ -54,22 +55,42 @@ constexpr int rowHeight = 56;
 constexpr int outlineRowHeight = 42;
 constexpr int outlineFooterHeight = 36;
 constexpr int inset = 24;
-constexpr int synonymRowHeight = 38;
-constexpr int synonymListTop = topHeight + 132;
-constexpr int writingFooterHeight = 100;
+constexpr int writingRowHeight = 38;
+constexpr int writingViewTop = topHeight + 86;
+constexpr int writingListTop = writingViewTop + touchTarget + 4;
+constexpr int writingFooterHeight = 52;
+constexpr int writingFolderSize = 42;
 constexpr int minZoom = 60;
 constexpr int maxZoom = 160;
 constexpr int zoomStep = 10;
+constexpr auto maxZoomSteps = static_cast<float>((maxZoom - minZoom) / zoomStep);
+constexpr int defaultZoom = 80;
+constexpr int minEditorWidth = 320;
+constexpr int maxEditorWidth = 2400;
+constexpr int defaultEditorWidth = 960;
+
+std::optional<int> parseEditorWidth(std::string_view value)
+{
+    int width = 0;
+    const auto end = value.data() + value.size();
+    const auto result = std::from_chars(value.data(), end, width);
+    if (result.ec != std::errc{} || result.ptr != end || width < minEditorWidth || width > maxEditorWidth) return {};
+    return width;
+}
 using WritingLanguage = WritingDictionary::Language;
-constexpr std::array writingLanguageLabels{"Deutsch", "English", "All"};
+constexpr std::array writingLanguageLabels{"All", "German", "English"};
+constexpr std::array writingLanguages{WritingLanguage::all, WritingLanguage::german, WritingLanguage::english};
 constexpr std::array writingLanguageKeys{"de", "en", "all"};
-enum class WritingView { synonyms, translation };
-constexpr std::array writingViewLabels{"Synonyms", "Translation"};
+enum class WritingView { synonyms, translation, spelling };
+constexpr std::array writingViewLabels{"Synonyms", "Translation", "Spelling"};
+constexpr std::array writingViewKeys{"synonyms", "translation", "spelling"};
+constexpr std::array writingViewIcons{PhosphorIcons::Icon::bookOpen, PhosphorIcons::Icon::translate,
+                                      PhosphorIcons::Icon::sealCheck};
 enum class Panel { files, outline, format, writing, search };
 constexpr std::array sidebarPanelKeys{"files", "outline", "format", "writing"};
 enum class Mode { edit, live };
 enum class LinePresentation { source, liveSource, preview };
-enum class Action { sidebar, files, outline, format, writing, smaller, larger, mode, search, undo, redo, settings };
+enum class Action { sidebar, files, outline, format, writing, smaller, larger, mode, search, undo, redo, onigiri, settings };
 
 enum class FormatScope { inlineText, linePrefix, fencedBlock, divider };
 
@@ -85,16 +106,16 @@ constexpr std::array formats{
     Format{"**Bold**", "**", "**", TTF_STYLE_BOLD},
     Format{"*Italic*", "*", "*", TTF_STYLE_ITALIC},
     Format{"~~Strikethrough~~", "~~", "~~", TTF_STYLE_STRIKETHROUGH},
+    Format{"- List", "- ", "", TTF_STYLE_NORMAL, FormatScope::linePrefix},
+    Format{"1. Numbered", "1. ", "", TTF_STYLE_NORMAL, FormatScope::linePrefix},
+    Format{"- [ ] Task", "- [ ] ", "", TTF_STYLE_NORMAL, FormatScope::linePrefix},
+    Format{"- [x] Done", "- [x] ", "", TTF_STYLE_STRIKETHROUGH, FormatScope::linePrefix},
     Format{"# Heading 1", "# ", "", TTF_STYLE_BOLD, FormatScope::linePrefix},
     Format{"## Heading 2", "## ", "", TTF_STYLE_BOLD, FormatScope::linePrefix},
     Format{"### Heading 3", "### ", "", TTF_STYLE_BOLD, FormatScope::linePrefix},
     Format{"#### Heading 4", "#### ", "", TTF_STYLE_BOLD, FormatScope::linePrefix},
     Format{"##### Heading 5", "##### ", "", TTF_STYLE_BOLD, FormatScope::linePrefix},
     Format{"###### Heading 6", "###### ", "", TTF_STYLE_BOLD, FormatScope::linePrefix},
-    Format{"- List", "- ", "", TTF_STYLE_NORMAL, FormatScope::linePrefix},
-    Format{"1. Numbered", "1. ", "", TTF_STYLE_NORMAL, FormatScope::linePrefix},
-    Format{"- [ ] Task", "- [ ] ", "", TTF_STYLE_NORMAL, FormatScope::linePrefix},
-    Format{"- [x] Done", "- [x] ", "", TTF_STYLE_STRIKETHROUGH, FormatScope::linePrefix},
     Format{"> Quote", "> ", "", TTF_STYLE_ITALIC, FormatScope::linePrefix},
     Format{"`Code`", "`", "`"},
     Format{"``` Code block ```", "```\n", "\n```", TTF_STYLE_NORMAL, FormatScope::fencedBlock},
@@ -164,6 +185,7 @@ struct Canvas {
     using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)>;
     using Texture = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
     static constexpr int supersampling = 2;
+    static constexpr int spellingWaveHeight = 6;
 
     explicit Canvas(SDL_Renderer* renderer, const fs::path& typeface,
                     float sizeScale = 1.f, float baselineScale = 0.f)
@@ -175,6 +197,7 @@ struct Canvas {
     float baselineScale;
     std::map<std::pair<int, int>, Font> fonts;
     std::map<PhosphorIcons::Icon, Texture> icons;
+    Texture spellingWaveTexture{nullptr, SDL_DestroyTexture};
     // Symbol faces stay closed until a character needs one, so a twelve megabyte
     // system emoji font never slows down startup.
     std::map<std::pair<int, int>, std::vector<Font>> symbolFaces;
@@ -388,7 +411,7 @@ struct Canvas {
         return advance;
     }
 
-    void icon(PhosphorIcons::Icon id, int x, int y, SDL_Color ink)
+    void icon(PhosphorIcons::Icon id, int x, int y, SDL_Color ink, int extent = 20)
     {
         auto found = icons.find(id);
         if (found == icons.end()) {
@@ -412,9 +435,56 @@ struct Canvas {
             SDL_SetTextureScaleMode(texture.get(), SDL_ScaleModeLinear);
             found = icons.emplace(id, std::move(texture)).first;
         }
-        const SDL_Rect target{x - 10, y - 10, 20, 20};
+        const SDL_Rect target{x - extent / 2, y - extent / 2, extent, extent};
         SDL_SetTextureColorMod(found->second.get(), ink.r, ink.g, ink.b);
         SDL_RenderCopy(renderer, found->second.get(), nullptr, &target);
+    }
+
+    void spellingWave(int left, int right, int y)
+    {
+        if (right <= left) return;
+        constexpr int tileWidth = 256;
+        constexpr int textureWidth = tileWidth * supersampling;
+        constexpr int textureHeight = spellingWaveHeight * supersampling;
+        constexpr SDL_Color red{220, 57, 68, 255};
+
+        if (!spellingWaveTexture) {
+            Texture texture(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
+                                              textureWidth, textureHeight), SDL_DestroyTexture);
+            if (!texture) return;
+
+            // Cache one antialiased strip of the sine wave for all misspellings.
+            std::array<Uint8, textureWidth * textureHeight * 4> pixels;
+            constexpr float phaseStep = 6.2831853f / 8;
+            constexpr float amplitude = 1.6f;
+            constexpr float strokeRadius = 0.75f;
+            for (int x = 0; x < textureWidth; ++x) {
+                const float phase = (x + 0.5f) * phaseStep / supersampling;
+                const float center = spellingWaveHeight / 2.0f + amplitude * std::sin(phase);
+                const float slope = amplitude * phaseStep * std::cos(phase);
+                const float normal = std::sqrt(1.0f + slope * slope);
+                for (int row = 0; row < textureHeight; ++row) {
+                    const float distance = std::abs((row + 0.5f) / supersampling - center) / normal;
+                    const float alpha = std::clamp(0.5f + (strokeRadius - distance) * supersampling, 0.0f, 1.0f);
+                    const auto pixel = pixels.begin() + (row * textureWidth + x) * 4;
+                    pixel[0] = red.r;
+                    pixel[1] = red.g;
+                    pixel[2] = red.b;
+                    pixel[3] = static_cast<Uint8>(std::lround(alpha * 255));
+                }
+            }
+            if (SDL_UpdateTexture(texture.get(), nullptr, pixels.data(), textureWidth * 4) != 0) return;
+            SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(texture.get(), SDL_ScaleModeLinear);
+            spellingWaveTexture = std::move(texture);
+        }
+
+        for (int x = left; x < right; x += tileWidth) {
+            const int width = std::min(tileWidth, right - x);
+            const SDL_Rect source{0, 0, width * supersampling, textureHeight};
+            const SDL_Rect target{x, y, width, spellingWaveHeight};
+            SDL_RenderCopy(renderer, spellingWaveTexture.get(), &source, &target);
+        }
     }
 
     void color(SDL_Color value) { SDL_SetRenderDrawColor(renderer, value.r, value.g, value.b, value.a); }
@@ -436,13 +506,14 @@ constexpr std::array toolbar{
     ToolbarButton{Action::files, "Files", PhosphorIcons::Icon::files},
     ToolbarButton{Action::outline, "Outline", PhosphorIcons::Icon::list},
     ToolbarButton{Action::format, "Formatting", PhosphorIcons::Icon::format},
-    ToolbarButton{Action::writing, "Writing suggestions", PhosphorIcons::Icon::translate},
+    ToolbarButton{Action::writing, "Writing suggestions", PhosphorIcons::Icon::chatCentered},
     ToolbarButton{Action::search, "Find", PhosphorIcons::Icon::search},
     ToolbarButton{Action::mode, "Switch view", PhosphorIcons::Icon::edit},
     ToolbarButton{Action::smaller, "Zoom out", PhosphorIcons::Icon::minus},
     ToolbarButton{Action::larger, "Zoom in", PhosphorIcons::Icon::plus},
     ToolbarButton{Action::undo, "Undo", PhosphorIcons::Icon::undo},
     ToolbarButton{Action::redo, "Redo", PhosphorIcons::Icon::redo},
+    ToolbarButton{Action::onigiri, "OniMD menu", PhosphorIcons::Icon::onigiri},
     ToolbarButton{Action::settings, "Settings", PhosphorIcons::Icon::settings},
 };
 constexpr std::size_t toolbarRightStart = 6;
@@ -453,6 +524,7 @@ struct WritingSuggestions {
     bool canComplete = false;
     std::string word;
     std::string completion;
+    std::optional<bool> spellingCorrect;
     std::vector<std::string> alternatives;
     std::size_t englishTranslations = 0;
     std::optional<std::size_t> highlighted;
@@ -468,6 +540,14 @@ int headingLevel(std::string_view line)
     const auto end = line.find_first_not_of('#');
     return end != std::string_view::npos && end >= 1 && end <= 6 && line[end] == ' '
         ? static_cast<int>(end) : 0;
+}
+
+std::size_t blockPrefixEnd(std::string_view line, int level, const std::optional<ListItem>& list)
+{
+    if (list) return list->body;
+    if (!level && line.substr(0, 2) != "> ") return 0;
+    const auto markerEnd = static_cast<std::size_t>(level ? level : 1);
+    return std::min(line.size(), line.find_first_not_of(" \t", markerEnd));
 }
 
 bool utf8Continuation(char c)
@@ -493,12 +573,72 @@ struct Span {
 };
 
 struct Checkbox {
-    float x;
+    std::size_t span;
+    float centerX;
     int size;
     bool checked;
 };
 
-struct NoteLink { float left, right; std::string_view target; };
+struct Link {
+    std::size_t begin, end;
+    std::string_view target;
+    bool web = false;
+};
+
+std::size_t webSchemeLength(std::string_view url)
+{
+    if (url.size() >= 8 && SDL_strncasecmp(url.data(), "https://", 8) == 0) return 8;
+    if (url.size() >= 7 && SDL_strncasecmp(url.data(), "http://", 7) == 0) return 7;
+    return 0;
+}
+
+std::size_t webUrlEnd(std::string_view line, std::size_t start)
+{
+    int parentheses = 0;
+    auto end = start;
+    for (; end < line.size(); ++end) {
+        const auto ch = static_cast<unsigned char>(line[end]);
+        if (std::isspace(ch) || std::iscntrl(ch) || ch == '<' || ch == '>' || ch == '"' || ch == '`') break;
+        if (ch == '(') ++parentheses;
+        if (ch == ')') {
+            if (parentheses == 0) break;
+            --parentheses;
+        }
+    }
+    return end;
+}
+
+struct WebDestination {
+    std::string_view url;
+    std::size_t closing;
+};
+
+std::optional<WebDestination> markdownWebDestination(std::string_view line, std::size_t start)
+{
+    start = line.find_first_not_of(" \t", start);
+    if (start == std::string_view::npos) return {};
+    const bool angled = line[start] == '<';
+    if (angled) ++start;
+    const auto scheme = webSchemeLength(line.substr(start));
+    if (!scheme) return {};
+    const auto end = webUrlEnd(line, start + scheme);
+    if (end == start + scheme || (angled && (end == line.size() || line[end] != '>'))) return {};
+
+    const auto afterUrl = end + angled;
+    auto closing = line.find_first_not_of(" \t", afterUrl);
+    if (closing != std::string_view::npos && closing > afterUrl) {
+        const auto delimiter = line[closing];
+        if (delimiter == '"' || delimiter == '\'' || delimiter == '(') {
+            const auto titleEnd = line.find(delimiter == '(' ? ')' : delimiter, closing + 1);
+            if (titleEnd == std::string_view::npos) return {};
+            closing = line.find_first_not_of(" \t", titleEnd + 1);
+        }
+    }
+    if (closing == std::string_view::npos || line[closing] != ')') return {};
+    return WebDestination{line.substr(start, end - start), closing};
+}
+
+using TextRanges = std::vector<std::pair<std::size_t, std::size_t>>;
 
 struct LineLayout {
     Canvas& canvas;
@@ -509,7 +649,11 @@ struct LineLayout {
     bool rule = false;
     bool quote = false;
     std::optional<Checkbox> checkbox;
-    std::vector<NoteLink> links;
+    std::vector<Link> links;
+    std::size_t begin = 0;
+    std::size_t end = source.size();
+    float continuationIndent = 0;
+    TextRanges spellingExcluded{};
 
     void add(std::size_t begin, std::size_t end, int style, Tone tone = Tone::text, bool highlighted = false)
     {
@@ -537,7 +681,7 @@ struct LineLayout {
         spans.push_back({begin, end, {}, TTF_STYLE_NORMAL, Tone::accent, false, width, length});
         width += length;
     }
-    float pixel(std::size_t offset)
+    float pixel(std::size_t offset) const
     {
         for (const auto& span : spans) {
             if (offset <= span.begin) return span.left;
@@ -549,7 +693,7 @@ struct LineLayout {
         return width;
     }
 
-    std::size_t position(float target)
+    std::size_t position(float target) const
     {
         for (const auto& span : spans) {
             if (target >= span.left + span.width) continue;
@@ -577,14 +721,13 @@ struct LineLayout {
             const auto b = span.left + canvas.width(span.text.substr(0, right), size, span.style);
             return span.begin + (target < (a + b) / 2 ? left : right);
         }
-        return source.size();
+        return end;
     }
 };
 
-using CommentRanges = std::vector<std::pair<std::size_t, std::size_t>>;
-
-void layoutInline(LineLayout& layout, const CommentRanges& comments, std::size_t begin, std::size_t limit,
-                  int base, bool source, bool highlight = false, int nesting = 0)
+void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t begin, std::size_t limit,
+                  int base, bool source, std::optional<std::size_t> caret,
+                  bool highlight = false, int nesting = 0, bool linksOnly = false)
 {
     const auto line = layout.source.substr(0, limit);
     constexpr std::array markers{
@@ -601,6 +744,13 @@ void layoutInline(LineLayout& layout, const CommentRanges& comments, std::size_t
     const auto addPlain = [&](std::size_t end) {
         layout.add(plain, end, base, Tone::text, highlight);
     };
+    const auto showMarker = [&](std::size_t start, std::size_t end) {
+        if (!source) return false;
+        if (!caret || (*caret >= start && *caret <= end)) return true;
+        const auto gapStart = *caret < start ? *caret : end;
+        const auto gapEnd = *caret < start ? start : *caret;
+        return layout.source.find_first_not_of(" \t", gapStart) >= gapEnd;
+    };
     const auto isPunctuation = [](char ch) { return std::ispunct(static_cast<unsigned char>(ch)); };
     const auto isSpace = [](char ch) { return std::isspace(static_cast<unsigned char>(ch)); };
     auto comment = comments.begin();
@@ -609,46 +759,64 @@ void layoutInline(LineLayout& layout, const CommentRanges& comments, std::size_t
         if (comment != comments.end() && comment->first <= i) {
             addPlain(i);
             plain = std::min(limit, comment->second);
-            if (source) layout.add(i, plain, base, Tone::markup);
+            if (source) layout.add(i, plain, base, linksOnly ? Tone::text : Tone::markup);
             i = plain - 1;
             continue;
         }
         if (line[i] == '\\' && i + 1 < limit && isPunctuation(line[i + 1])) {
             addPlain(i);
-            if (source) layout.add(i, i + 1, base, Tone::markup);
+            if (source) layout.add(i, i + 1, base, linksOnly ? Tone::text : Tone::markup);
             plain = ++i;
             continue;
         }
         if (line.substr(i, 2) == "[[" && (i == 0 || line[i - 1] != '!')) {
-            const auto end = line.find("]]", i + 2);
-            if (end != std::string_view::npos && end > i + 2) {
-                const auto pipe = std::min(end, line.find('|', i + 2));
-                const auto label = pipe < end && pipe + 1 < end ? pipe + 1 : i + 2;
-                if (pipe > i + 2 && line.substr(i + 2, end - i - 2).find('[') == std::string_view::npos) {
+            const auto body = i + 2;
+            const auto end = line.find("]]", body);
+            if (end != std::string_view::npos && end > body && line.find('[', body) >= end) {
+                const auto pipe = std::min(end, line.find('|', body));
+                if (pipe > body) {
+                    const auto label = pipe + 1 < end ? pipe + 1 : body;
+                    const auto labelEnd = label == body ? pipe : end;
+                    layout.spellingExcluded.emplace_back(i, label);
+                    layout.spellingExcluded.emplace_back(labelEnd, end + 2);
                     addPlain(i);
-                    if (source) layout.add(i, label, base, Tone::markup);
-                    const auto left = layout.width;
-                    layout.add(label, pipe < end && label == i + 2 ? pipe : end,
-                               base | TTF_STYLE_UNDERLINE, Tone::accent, highlight);
-                    if (source) layout.add(pipe < end && label == i + 2 ? pipe : end, end + 2, base, Tone::markup);
-                    else layout.links.push_back({left, layout.width, line.substr(i + 2, pipe - i - 2)});
+                    if (showMarker(i, label)) layout.add(i, label, base, Tone::accent);
+                    layout.add(label, labelEnd, base | TTF_STYLE_UNDERLINE, Tone::accent, highlight);
+                    if (showMarker(labelEnd, end + 2)) layout.add(labelEnd, end + 2, base, Tone::accent);
+                    if (!source) layout.links.push_back({label, labelEnd, line.substr(body, pipe - body)});
                     plain = end + 2;
                     i = plain - 1;
                     continue;
                 }
             }
-        }
-        if (line[i] == '[' && line.substr(i, 2) != "[[") {
-            const auto middle = line.find("](", i + 1);
-            const auto end = middle == std::string_view::npos ? middle : line.find(')', middle + 2);
-            if (end != std::string_view::npos && middle > i + 1 && line.find(']', i + 1) == middle) {
+            if (source) {
                 addPlain(i);
-                if (source) layout.add(i, i + 1, base, Tone::markup);
-                layout.add(i + 1, middle, base | TTF_STYLE_UNDERLINE, Tone::accent, highlight);
-                if (source) layout.add(middle, end + 1, base, Tone::markup);
-                plain = end + 1;
-                i = end;
+                plain = end == body ? end + 2 : body;
+                layout.add(i, plain, base, Tone::accent);
+                i = plain - 1;
                 continue;
+            }
+        }
+        if (line[i] == '[' && (i == 0 || line[i - 1] != '[') && line.substr(i, 2) != "[[") {
+            const auto middle = line.find("](", i + 1);
+            if (middle != std::string_view::npos && line.find(']', i + 1) == middle && line.find('[', i + 1) >= middle) {
+                const auto destination = middle + 2;
+                const auto web = markdownWebDestination(line, destination);
+                const auto end = web ? web->closing : line.find(')', destination);
+                const bool complete = end != std::string_view::npos && middle > i + 1;
+                if (source || complete) {
+                    addPlain(i);
+                    if (complete ? showMarker(i, i + 1) : source) layout.add(i, i + 1, base, Tone::accent);
+                    layout.add(i + 1, middle, base | TTF_STYLE_UNDERLINE, Tone::accent, highlight);
+                    plain = end == std::string_view::npos ? limit : end + 1;
+                    layout.spellingExcluded.emplace_back(middle, plain);
+                    if (complete && web) {
+                        layout.links.push_back({i + 1, plain, web->url, true});
+                    }
+                    if (complete ? showMarker(middle, plain) : source) layout.add(middle, plain, base, Tone::accent);
+                    i = plain - 1;
+                    continue;
+                }
             }
         }
         if (line[i] == '`') {
@@ -659,7 +827,10 @@ void layoutInline(LineLayout& layout, const CommentRanges& comments, std::size_t
                    (line[end - 1] == '`' || (end + token.size() < limit && line[end + token.size()] == '`'))) {
                 end = line.find(token, end + token.size());
             }
-            if (end != std::string_view::npos) {
+            if (end != std::string_view::npos) layout.spellingExcluded.emplace_back(i, end + token.size());
+            if (end != std::string_view::npos && linksOnly) {
+                i = end + token.size() - 1;
+            } else if (end != std::string_view::npos) {
                 addPlain(i);
                 if (source) layout.add(i, body, base, Tone::markup);
                 layout.add(body, end, base, Tone::accent, highlight);
@@ -671,7 +842,26 @@ void layoutInline(LineLayout& layout, const CommentRanges& comments, std::size_t
             }
             continue;
         }
-        if (nesting >= 8) continue;
+        if ((line[i] == 'h' || line[i] == 'H') &&
+            (i == begin || (!std::isalnum(static_cast<unsigned char>(line[i - 1])) && line[i - 1] != '_'))) {
+            if (const auto scheme = webSchemeLength(line.substr(i))) {
+                auto end = webUrlEnd(line, i + scheme);
+                const bool angled = i > begin && line[i - 1] == '<' && end < limit && line[end] == '>';
+                if (!angled) {
+                    end = line.find_last_not_of(".,;:!?", end - 1) + 1;
+                }
+                if (end > i + scheme) {
+                    addPlain(i);
+                    layout.add(i, end, base | TTF_STYLE_UNDERLINE, Tone::accent, highlight);
+                    layout.spellingExcluded.emplace_back(i, end);
+                    layout.links.push_back({i, end, line.substr(i, end - i), true});
+                    plain = end;
+                    i = end - 1;
+                    continue;
+                }
+            }
+        }
+        if (linksOnly || nesting >= 8) continue;
         for (const auto& [token, format] : markers) {
             if (line.substr(i, token.size()) != token) continue;
             if (i > begin && line[i - 1] == token.front()) continue;
@@ -687,12 +877,15 @@ void layoutInline(LineLayout& layout, const CommentRanges& comments, std::size_t
             if (end == std::string_view::npos && !source) continue;
             if (end == std::string_view::npos && i != begin && !isSpace(line[i - 1])) continue;
             const auto contentEnd = std::min(limit, end);
+            const bool contextualMarkers = end != std::string_view::npos && (token.front() == '*' || token.front() == '_');
             addPlain(i);
-            if (source) layout.add(i, body, base, Tone::markup);
-            layoutInline(layout, comments, body, contentEnd, base | format, source,
+            if (contextualMarkers ? showMarker(i, body) : source) layout.add(i, body, base, Tone::markup);
+            layoutInline(layout, comments, body, contentEnd, base | format, source, caret,
                          highlight || token == "==", nesting + 1);
             plain = end == std::string_view::npos ? limit : end + token.size();
-            if (source) layout.add(contentEnd, plain, base, Tone::markup);
+            if (contextualMarkers ? showMarker(contentEnd, plain) : source) {
+                layout.add(contentEnd, plain, base, Tone::markup);
+            }
             i = plain - 1;
             break;
         }
@@ -701,11 +894,16 @@ void layoutInline(LineLayout& layout, const CommentRanges& comments, std::size_t
 }
 
 LineLayout layoutLine(Canvas& canvas, std::string_view line, int size, LinePresentation presentation, bool code,
-                      bool fence, const std::optional<ListItem>& list, const CommentRanges& comments)
+                      bool fence, const std::optional<ListItem>& list, const TextRanges& comments,
+                      std::optional<std::size_t> caret)
 {
     LineLayout layout{canvas, line, size, {}, 0, false, false, {}, {}};
     const bool source = presentation == LinePresentation::liveSource;
-    if (presentation == LinePresentation::source || code) {
+    if (presentation == LinePresentation::source && !code) {
+        layoutInline(layout, comments, 0, line.size(), TTF_STYLE_NORMAL, true, {}, false, 0, true);
+        return layout;
+    }
+    if (code) {
         if (!code || !fence || presentation != LinePresentation::preview) {
             layout.add(0, line.size(), TTF_STYLE_NORMAL, code && presentation != LinePresentation::source
                        ? Tone::accent : Tone::text);
@@ -721,35 +919,160 @@ LineLayout layoutLine(Canvas& canvas, std::string_view line, int size, LinePrese
     const bool startsInComment = !comments.empty() && comments.front().first == 0;
     const int level = startsInComment ? 0 : headingLevel(line);
     int base = level ? TTF_STYLE_BOLD : TTF_STYLE_NORMAL;
-    std::size_t prefix = 0;
-    if (level) {
-        prefix = static_cast<std::size_t>(level) + 1;
-    } else if (list) {
-        prefix = list->body;
-        if (!source) {
+    const auto prefix = startsInComment ? 0 : blockPrefixEnd(line, level, list);
+    const bool editBlockPrefix = caret && *caret < prefix;
+    if (editBlockPrefix) layout.add(0, prefix, TTF_STYLE_NORMAL, Tone::markup);
+    if (list) {
+        if (!editBlockPrefix) {
             layout.gap(0, list->marker, static_cast<float>(list->depth * (size + 6)));
             if (!list->checkbox || list->ordered()) {
-                const auto markerEnd = list->checkbox ? *list->checkbox - 1 : prefix;
-                layout.substitute(list->marker, markerEnd, liveListMarker(*list) + "  ", base);
+                const auto marker = liveListMarker(*list);
+                const auto afterMarker = list->checkbox ? *list->checkbox - 1 : prefix;
+                const auto spacing = canvas.width(marker + "  ", size, base) - canvas.width(marker, size, base);
+                layout.substitute(list->marker, list->markerEnd, marker, base);
+                layout.gap(list->markerEnd, afterMarker, spacing);
             }
             if (list->checkbox) {
-                const int box = std::max(11, size - 7);
-                layout.checkbox = Checkbox{layout.width + std::max(0, touchTarget - box) / 2.0f, box, list->checked};
+                const int iconSize = std::max(16, size);
+                const int checkboxWidth = std::max(touchTarget, iconSize + 11);
+                layout.checkbox = Checkbox{layout.spans.size(), layout.width + checkboxWidth / 2.0f,
+                                           iconSize, list->checked};
                 layout.gap(list->ordered() ? *list->checkbox - 1 : list->marker, prefix,
-                           static_cast<float>(std::max(touchTarget, box + 11)));
+                           static_cast<float>(checkboxWidth));
             }
         }
+        layout.continuationIndent = layout.width;
         if (list->checked) base |= TTF_STYLE_STRIKETHROUGH;
-    } else if (!startsInComment && line.substr(0, 2) == "> ") {
-        prefix = 2;
+    } else if (level) {
+        if (!editBlockPrefix) layout.gap(0, prefix, 0);
+    } else if (prefix) {
         base |= TTF_STYLE_ITALIC;
-        layout.quote = !source;
-        if (!source) layout.gap(0, prefix, static_cast<float>(std::max(12, size / 2 + 5)));
+        layout.quote = !editBlockPrefix;
+        if (layout.quote) layout.gap(0, prefix, static_cast<float>(std::max(12, size / 2 + 5)));
+        layout.continuationIndent = layout.width;
     }
-    if (source) layout.add(0, prefix, TTF_STYLE_NORMAL, Tone::markup);
-    layoutInline(layout, comments, prefix, line.size(), base, source);
+    layoutInline(layout, comments, prefix, line.size(), base, source, caret);
     return layout;
 }
+
+struct WrappedLine {
+    std::vector<LineLayout> rows;
+    std::vector<Link> links;
+    TextRanges spellingExcluded;
+    int firstHeight;
+    int rowHeight;
+
+    int height() const { return firstHeight + static_cast<int>(rows.size() - 1) * rowHeight; }
+    int top(std::size_t row) const { return row == 0 ? 0 : firstHeight + static_cast<int>(row - 1) * rowHeight; }
+    int height(std::size_t row) const { return row == 0 ? firstHeight : rowHeight; }
+
+    std::size_t rowAt(int y) const
+    {
+        if (y < firstHeight) return 0;
+        return std::min(rows.size() - 1, static_cast<std::size_t>(1 + (y - firstHeight) / rowHeight));
+    }
+
+    std::size_t caretRow(std::size_t offset, bool atWrapEnd) const
+    {
+        const auto row = std::find_if(rows.begin(), rows.end(), [&](const LineLayout& visual) {
+            return offset < visual.end || (atWrapEnd && offset == visual.end);
+        });
+        return row == rows.end() ? rows.size() - 1 : static_cast<std::size_t>(row - rows.begin());
+    }
+};
+
+struct SpanPosition {
+    std::size_t index;
+    std::size_t offset = 0;
+
+    bool operator==(const SpanPosition& other) const { return index == other.index && offset == other.offset; }
+};
+
+WrappedLine wrapLine(LineLayout line, float width, int firstHeight, int rowHeight)
+{
+    WrappedLine result{{}, std::move(line.links), std::move(line.spellingExcluded), firstHeight, rowHeight};
+    if (line.width <= width || line.spans.empty()) {
+        result.rows.push_back(std::move(line));
+        return result;
+    }
+
+    const auto measure = [&](const Span& span, std::size_t begin, std::size_t end) {
+        if (begin == 0 && end == span.text.size()) return span.width;
+        return line.canvas.width(span.text.substr(begin, end - begin), line.size, span.style);
+    };
+    const float continuationIndent = std::min(line.continuationIndent, width / 2);
+
+    // Break over the whole styled line so a change of style cannot split a word.
+    const SpanPosition end{line.spans.size()};
+    SpanPosition start{0};
+    std::size_t sourceStart = 0;
+    while (!(start == end)) {
+        const float indent = result.rows.empty() ? 0 : continuationIndent;
+        float remaining = width - indent;
+        auto fit = start;
+        auto wordBreak = start;
+        while (!(fit == end)) {
+            const auto& span = line.spans[fit.index];
+            const auto begin = fit.offset;
+            auto stop = span.text.size();
+            if (measure(span, begin, stop) > remaining) {
+                if (!span.source && !(fit == start)) break;
+                stop = begin;
+                if (span.source) {
+                    while (stop < span.text.size()) {
+                        const auto next = std::min(span.text.size(), stop + utf8SequenceLength(span.text[stop]));
+                        if (measure(span, begin, next) > remaining && (stop != begin || !(fit == start))) break;
+                        stop = next;
+                    }
+                    if (stop == begin) break;
+                }
+            }
+            const auto next = stop == span.text.size() ? SpanPosition{fit.index + 1}
+                                                       : SpanPosition{fit.index, stop};
+            if (span.source && stop > begin) {
+                const auto space = span.text.find_last_of(" \t", stop - 1);
+                if (space != std::string_view::npos && space >= begin) {
+                    wordBreak = space + 1 == span.text.size() ? SpanPosition{fit.index + 1}
+                                                              : SpanPosition{fit.index, space + 1};
+                }
+            }
+            remaining -= measure(span, begin, stop);
+            fit = next;
+            if (stop < span.text.size()) break;
+        }
+        const auto split = fit == end || wordBreak == start ? fit : wordBreak;
+        auto& row = result.rows.emplace_back(LineLayout{line.canvas, line.source, line.size, {}, indent, false,
+                                                      line.quote, {}, {}, sourceStart, sourceStart});
+        for (auto position = start; !(position == split);) {
+            const auto& span = line.spans[position.index];
+            const auto stop = position.index == split.index ? split.offset : span.text.size();
+            if (line.checkbox && position.index == line.checkbox->span) {
+                row.checkbox = *line.checkbox;
+                row.checkbox->centerX += row.width - span.left;
+            }
+            if (span.source) {
+                const auto length = measure(span, position.offset, stop);
+                const auto begin = span.begin + position.offset;
+                row.end = span.begin + stop;
+                row.spans.push_back({begin, row.end, span.text.substr(position.offset, stop - position.offset),
+                                     span.style, span.tone, true, row.width, length, {}, span.highlighted});
+                row.width += length;
+            } else {
+                row.spans.push_back(span);
+                row.spans.back().left = row.width;
+                row.width += span.width;
+                row.end = span.end;
+            }
+            position = stop == span.text.size() ? SpanPosition{position.index + 1}
+                                                : SpanPosition{position.index, stop};
+        }
+        if (split == end) row.end = line.source.size();
+        sourceStart = row.end;
+        start = split;
+    }
+    return result;
+}
+
 std::string_view trimRight(std::string_view value)
 {
     const auto end = value.find_last_not_of(" \t");
@@ -943,13 +1266,31 @@ constexpr int fileListBottomMargin = 12;
 constexpr std::size_t clearHistoryButton = 3;
 constexpr int searchListTop = topHeight + 91;
 constexpr int searchRowHeight = 66;
+
 constexpr int settingsRowTop = touchTarget + 4;
+constexpr std::size_t onigiriToolbarIndex = toolbar.size() - 2;
+
+enum class SettingsPage { root, editorTheme, files, onigiri };
 enum SettingsRow : std::size_t {
-    focusSetting, fullscreenSetting, temporarySetting, countsSetting, filesSetting, fontSetting,
-    autosaveSetting, fileDialogSetting, shortcutsSetting, creditsSetting, themeSetting, colorSettings,
-    resetColorsSetting = colorSettings + 3, settingsRowCount
+    editorThemeCategory, filesCategory,
+    fontSetting, editorWidthSetting, themeSetting,
+    colorSettings, resetColorsSetting = colorSettings + 3, countsSetting,
+    autosaveSetting, temporarySetting, filesSetting, fileDialogSetting,
+    focusSetting, fullscreenSetting, shortcutsSetting, creditsSetting, settingsRowCount
 };
-constexpr int settingsContentHeight = settingsRowTop + settingsRowCount * touchTarget + 8;
+
+struct SettingsPageLayout {
+    const char* title;
+    SettingsRow first;
+    SettingsRow end;
+};
+
+constexpr std::array settingsPages{
+    SettingsPageLayout{"Settings", editorThemeCategory, fontSetting},
+    SettingsPageLayout{"Editor Theme", fontSetting, autosaveSetting},
+    SettingsPageLayout{"Files & recovery", autosaveSetting, focusSetting},
+    SettingsPageLayout{"OniMD", focusSetting, settingsRowCount}
+};
 
 enum class ScrollArea { none, sidebar, editor, settings };
 enum class TouchPhase { pending, scrolling, selecting, handled };
@@ -963,7 +1304,6 @@ struct TouchGesture {
     ScrollArea area;
     bool canSelect;
     TouchPhase phase = TouchPhase::pending;
-    bool horizontal = false;
 };
 
 constexpr auto touchHold = 450ms;
@@ -1017,6 +1357,7 @@ private:
     bool querySelected = false;
     std::optional<WritingDictionary> writingDictionary;
     std::optional<TranslationDictionary> translationDictionary;
+    std::optional<SpellingDictionary> spellingDictionary;
     WritingLanguage writingLanguage = WritingLanguage::all;
     WritingView writingView = WritingView::synonyms;
     fs::path writingFolder;
@@ -1026,6 +1367,7 @@ private:
     bool sidebar = false;
     bool focusMode = false;
     bool settings = false;
+    SettingsPage settingsPage = SettingsPage::root;
     bool searchFocused = false;
     ThemeMode themeMode = ThemeMode::automatic;
     ThemeColors lightColors = defaultColors(true);
@@ -1045,12 +1387,23 @@ private:
     bool systemFileDialogs = true;
 #endif
     std::optional<SettingsRow> settingsDropdown;
+    std::optional<SettingsRow> settingsFocus;
     std::optional<int> dropdownFocus;
     std::size_t autosaveChoice = 0;
     bool colorPicker = false;
     int colorChoice = 0;
     ThemeColors customColors = defaultColors(false);
-    int zoom = 100;
+    int zoom = defaultZoom;
+    float wheelZoomRemainder = 0;
+    int editorWidth = defaultEditorWidth;
+    bool fullEditorWidth = false;
+    std::optional<Document> editorWidthInput;
+    std::vector<int> lineTops;
+    int layoutWidth = 0;
+    int layoutZoom = 0;
+    Mode layoutMode = Mode::live;
+    std::size_t layoutActiveRow = 0;
+    std::size_t layoutCursor = 0;
     int width = 1280;
     int height = 720;
     SDL_Point renderSize{};
@@ -1059,6 +1412,7 @@ private:
     int mouseY = -1;
     int panelScroll = 0;
     int settingsScroll = 0;
+    int dropdownScroll = 0;
     std::optional<TouchGesture> touch;
     std::optional<SDL_Point> touchMenu;
 
@@ -1074,9 +1428,11 @@ private:
     void chooseSwatch(int index);
     bool sidebarVisible() const { return sidebar && !focusMode; }
     int panelWidth() const { return sidebarVisible() ? std::clamp(width / 4 + 22, panel == Panel::files ? 220 : 185, 320) : 0; }
-    std::size_t firstToolbarButton() const { return focusMode ? toolbar.size() - 1 : 0; }
+    std::size_t firstToolbarButton() const { return focusMode ? onigiriToolbarIndex : 0; }
+    int toolbarTarget() const { return width < static_cast<int>(toolbar.size()) * touchTarget + 48 ? 44 : touchTarget; }
     SDL_Rect searchField() const;
     SDL_Rect editorArea() const;
+    SDL_Rect writingColumn() const;
     SDL_Rect toolbarRect(std::size_t index) const;
     SDL_Rect fileToolbarRect(std::size_t index) const;
     SDL_Rect addDocumentRect(std::size_t count) const;
@@ -1084,10 +1440,12 @@ private:
     int fontSize(int level) const;
     int naturalLineHeight(int size, int padding) const;
     Canvas& editorCanvas() { return editorTypeface && !tab().referenceDoc ? *editorTypeface : canvas; }
-    int lineHeight(std::size_t row) const;
-    LineLayout layout(std::size_t row);
-    int lineTop(std::size_t row) const;
-    std::size_t hitRow(int y) const;
+    WrappedLine layout(std::size_t row);
+    void updateLineTops();
+    int lineTop(std::size_t row);
+    std::size_t hitRow(int y);
+    std::size_t hitVisualRow(std::size_t row, const WrappedLine& line, int y);
+    void moveToVisualRow(std::size_t row, const WrappedLine& line, std::size_t visualRow, float x, bool extend);
     void resize();
     void syncViewport(bool force = false);
     void enableGamepads();
@@ -1125,7 +1483,8 @@ private:
     void activate(std::size_t index);
     void markChanged();
     void insertText(std::string_view input, Document::EditGroup group = Document::EditGroup::separate);
-    bool clickNoteLink();
+    std::optional<Link> linkAtPointer(bool webLinks);
+    bool clickLink(bool webLinks);
     bool save(std::size_t index, fs::path target = {});
     void saveAs();
     void open(fs::path file);
@@ -1133,8 +1492,6 @@ private:
     void newDocument();
     void newSavedDocument();
     std::optional<std::string> promptText(const char* title, std::string value, const char* acceptLabel = "OK");
-    int confirmClose(const std::string& message, bool all = false);
-    bool finishClosing(std::size_t index, int choice);
     fs::path browsePath(bool folder, std::string_view suggested = {}, const fs::path& startFolder = {});
 #ifdef _WIN32
     std::optional<fs::path> nativeFileDialog(bool folder, std::string_view suggested = {}, const fs::path& startFolder = {});
@@ -1154,7 +1511,8 @@ private:
     std::string_view fileRowStatus(const FileRow& row) const;
     int fileRowStatusX(std::string_view status);
     SDL_Rect renameFieldRect(std::size_t index, const FileRow& row);
-    bool canClose(std::size_t index);
+    bool keepTemporaryDraft(std::size_t index);
+    bool isCloseRequest(const SDL_Event& event) const;
     bool closeAll(bool quitting);
     void removeTab(std::size_t index);
     void closeTab(std::size_t index);
@@ -1162,13 +1520,28 @@ private:
     void saveSettings();
     bool applyEditorFont(int index);
     void updateTheme(bool refreshSystem = false);
+    const SettingsPageLayout& settingsLayout() const;
+    int settingsContentHeight() const;
     SDL_Rect settingsRect() const;
+    SDL_Rect settingsBackRect() const;
+    std::string_view settingsLabel(SettingsRow row) const;
+    int& activeSettingsScroll();
+    void showSettingsPage(SettingsPage page);
+    void dismissSettings();
+    void revealSettingsRow(int index);
+    void activateSettingsRow(SettingsRow row);
     SDL_Rect dropdownMenu() const;
     int dropdownSelection(SettingsRow row) const;
+    void closeSettingsDropdown();
     void chooseDropdownOption(int index);
     SDL_Rect settingsRow(std::size_t index) const;
     int settingsScrollLimit() const;
     SDL_Rect hexField(std::size_t index) const;
+    SDL_Rect editorWidthField() const;
+    SDL_Rect editorWidthToggle() const;
+    void setEditorWidth(int width, bool full);
+    void finishEditorWidth(bool save);
+    void inputEditorWidth(std::string_view input);
     SDL_Rect swatch(std::size_t index) const;
     void changeMode(ThemeMode mode);
     void selectColor(ThemeColor role);
@@ -1192,15 +1565,20 @@ private:
     SDL_Rect writingLanguageButton(std::size_t index) const;
     SDL_Rect writingViewButton(std::size_t index) const;
     SDL_Rect writingFolderButton() const;
+    SDL_Rect writingWordRow() const;
     void chooseWritingFolder();
     void setWritingFolder(const fs::path& folder);
+    SpellingDictionary& spelling();
+    TextRanges spellingWords(std::size_t row, const TextRanges& excluded) const;
     void updateWriting();
+    void lookupWritingCompletion(std::string_view word);
     void lookupWritingAlternatives(std::string_view word);
     void applyWriting(std::string_view replacement);
     bool writingShortcut(bool cycleAlternatives);
     void clickWriting();
     void apply(const Format& format, bool useLineAtEnd);
     void shortcut(SDL_Keysym key);
+    void changeTextZoom(int steps);
     void action(Action value);
     void click(int clicks, bool fromTouch = false);
     void placeCaret(bool extend);
@@ -1208,8 +1586,9 @@ private:
     bool clickTask();
     ScrollArea scrollArea() const;
     int sidebarScrollLimit();
-    void scrollBy(ScrollArea area, int x, int y, int referenceY);
+    void scrollBy(ScrollArea area, int y);
     void scroll(int delta);
+    void mouseWheel(const SDL_MouseWheelEvent& event);
     void fingerEvent(const SDL_TouchFingerEvent& event, Clock::time_point now);
     void moveTouch(SDL_Point point);
     void checkTouchHold(Clock::time_point now);
@@ -1221,34 +1600,48 @@ private:
     void drawFileSidebar();
     void drawWriting();
     void drawWritingFooter();
+    void drawWritingTooltip();
     void drawOutlineFooter();
     void drawDocument();
     void drawSearch();
     void drawSearchContext(std::size_t match, int y, int width);
     void drawSettings();
+    void drawEditorWidth(bool overPopup);
+    void drawColorSetting(std::size_t index, bool overPopup);
     void drawTouchMenu();
     void drawFormat(const Format& format, float x, int y);
 };
 SDL_Rect App::editorArea() const
 {
     const int top = focusMode ? inset : topHeight + 18;
-    const int right = focusMode ? 58 : inset;
-    return {panelWidth() + inset, top, std::max(1, width - panelWidth() - inset - right),
-            std::max(1, height - top - 8)};
+    return {panelWidth(), top, std::max(1, width - panelWidth()), std::max(1, height - top - 8)};
+}
+
+SDL_Rect App::writingColumn() const
+{
+    auto area = editorArea();
+    const int gutter = focusMode ? 2 * toolbarTarget() + 16 : inset;
+    const int available = std::max(1, area.w - 2 * gutter);
+    const int limit = editorWidthInput ? parseEditorWidth(editorWidthInput->text).value_or(editorWidth) : editorWidth;
+    const int columnWidth = fullEditorWidth ? available : std::min(available, limit);
+    area.x += (area.w - columnWidth) / 2;
+    area.w = columnWidth;
+    return area;
 }
 
 SDL_Rect App::toolbarRect(std::size_t index) const
 {
     constexpr int margin = 8;
-    constexpr int separatorGap = 8;
+    const int target = toolbarTarget();
+    const int separatorGap = target == touchTarget ? 8 : 0;
     if (index >= toolbarRightStart) {
         const auto fromRight = static_cast<int>(toolbar.size() - index);
         const int gap = (index < toolbarRightStart + 3 ? separatorGap : 0) +
                         (index == toolbarRightStart ? separatorGap : 0);
-        return {width - margin - fromRight * touchTarget - gap, margin, touchTarget, touchTarget};
+        return {width - margin - fromRight * target - gap, margin, target, target};
     }
     const int gap = index == toolbarRightStart - 1 ? separatorGap : 0;
-    return {margin + static_cast<int>(index) * touchTarget + gap, margin, touchTarget, touchTarget};
+    return {margin + static_cast<int>(index) * target + gap, margin, target, target};
 }
 
 SDL_Rect App::searchField() const
@@ -1286,44 +1679,83 @@ int App::naturalLineHeight(int size, int padding) const
     return std::max(size + padding, static_cast<int>(std::ceil(size * scale)));
 }
 
-int App::lineHeight(std::size_t row) const
-{
-    const int level = mode == Mode::edit || document().codeLines[row] ? 0 : headingLevel(document().line(row));
-    const int naturalHeight = naturalLineHeight(fontSize(level), level == 0 ? 11 : 10);
-    const auto& item = document().listItems[row];
-    return mode == Mode::live && item && item->checkbox ? std::max(touchTarget, naturalHeight) : naturalHeight;
-}
-
-LineLayout App::layout(std::size_t row)
+WrappedLine App::layout(std::size_t row)
 {
     const auto line = document().line(row);
     const bool code = document().codeLines[row];
+    const bool active = !tab().referenceDoc && row == document().rowAt(document().cursor);
     const auto presentation = mode == Mode::edit ? LinePresentation::source
-        : !tab().referenceDoc && row == document().rowAt(document().cursor)
-            ? LinePresentation::liveSource : LinePresentation::preview;
+        : active ? LinePresentation::liveSource : LinePresentation::preview;
+    const auto caret = presentation == LinePresentation::liveSource
+        ? std::optional{document().cursor - document().lines[row]} : std::nullopt;
     const auto& comments = document().commentRanges[row];
     const int level = presentation != LinePresentation::source && !code &&
         (comments.empty() || comments.front().first != 0) ? headingLevel(line) : 0;
-    return layoutLine(editorCanvas(), line, fontSize(level), presentation, code, document().fenceLines[row],
-                      document().listItems[row], comments);
-}
-int App::lineTop(std::size_t row) const
-{
-    int top = 0;
-    for (std::size_t i = 0; i < row; ++i) {
-        top += lineHeight(i);
-    }
-    return top;
+    const int size = fontSize(level);
+    const int rowHeight = naturalLineHeight(size, level == 0 ? 11 : 10);
+    const auto& item = document().listItems[row];
+    const int firstHeight = mode == Mode::live && item && item->checkbox
+        ? std::max(touchTarget, rowHeight) : rowHeight;
+    return wrapLine(layoutLine(editorCanvas(), line, size, presentation, code, document().fenceLines[row],
+                               item, comments, caret),
+                    static_cast<float>(std::max(1, writingColumn().w - 4)), firstHeight, rowHeight);
 }
 
-std::size_t App::hitRow(int y) const
+void App::updateLineTops()
 {
-    int remaining = std::max(0, y - editorArea().y + tab().scrollY);
-    std::size_t row = 0;
-    while (row + 1 < document().lines.size() && remaining >= lineHeight(row)) {
-        remaining -= lineHeight(row++);
+    const auto count = document().lines.size();
+    const auto cursor = document().cursor;
+    const auto activeRow = document().rowAt(cursor);
+    const int columnWidth = writingColumn().w;
+    if (lineTops.empty() || layoutWidth != columnWidth || layoutZoom != zoom || layoutMode != mode) {
+        lineTops.resize(count + 1);
+        lineTops[0] = 0;
+        for (std::size_t row = 0; row < count; ++row) {
+            lineTops[row + 1] = lineTops[row] + layout(row).height();
+        }
+        layoutWidth = columnWidth;
+        layoutZoom = zoom;
+        layoutMode = mode;
+    } else if (mode == Mode::live && !tab().referenceDoc &&
+               cursor != layoutCursor) {
+        const auto updateHeight = [&](std::size_t row) {
+            const int change = layout(row).height() - (lineTops[row + 1] - lineTops[row]);
+            if (change) {
+                for (auto i = row + 1; i <= count; ++i) lineTops[i] += change;
+            }
+        };
+        if (activeRow != layoutActiveRow) updateHeight(layoutActiveRow);
+        updateHeight(activeRow);
     }
-    return row;
+    layoutActiveRow = activeRow;
+    layoutCursor = cursor;
+}
+
+int App::lineTop(std::size_t row)
+{
+    updateLineTops();
+    return lineTops[row];
+}
+
+std::size_t App::hitRow(int y)
+{
+    updateLineTops();
+    const int offset = std::max(0, y - editorArea().y + tab().scrollY);
+    const auto after = std::upper_bound(lineTops.begin(), lineTops.end() - 1, offset);
+    return static_cast<std::size_t>(after - lineTops.begin() - 1);
+}
+
+std::size_t App::hitVisualRow(std::size_t row, const WrappedLine& line, int y)
+{
+    return line.rowAt(y - editorArea().y + tab().scrollY - lineTop(row));
+}
+
+void App::moveToVisualRow(std::size_t row, const WrappedLine& line, std::size_t visualRow, float x, bool extend)
+{
+    const auto& visual = line.rows[visualRow];
+    const auto offset = visual.position(x);
+    document().move(document().lines[row] + offset, extend);
+    tab().caretAtWrapEnd = visualRow + 1 < line.rows.size() && offset == visual.end;
 }
 
 std::vector<Heading> App::headings() const
@@ -1663,6 +2095,7 @@ void App::activate(std::size_t index)
     if (activeTab < tabs.size()) document().finishEditGroup();
     stopDragging();
     activeTab = index;
+    lineTops.clear();
     writing = {};
     if (panel == Panel::writing) panelScroll = 0;
     touchMenu.reset();
@@ -1724,6 +2157,36 @@ void App::insertText(std::string_view input, Document::EditGroup group)
     const auto row = doc.rowAt(begin);
     const auto start = doc.lines[row];
     const auto line = doc.line(row);
+    if (group == Document::EditGroup::typing && begin == end && !doc.codeLines[row] &&
+        (input == "*" || input == "**" || input == "=" || input == "==" || input == "~" || input == "~~")) {
+        constexpr auto length = Document::markdownMarkerLength;
+        const char marker = input.front();
+        const auto generated = std::find_if(doc.markdownPairs.begin(), doc.markdownPairs.end(), [&](const auto& pair) {
+            return pair.marker == marker && pair.close <= begin && begin + input.size() <= pair.close + length;
+        });
+        if (generated != doc.markdownPairs.end()) {
+            const auto first = line.find_first_not_of(' ');
+            if (marker == '~' && input.size() == 1 && first <= 3 && generated->open == start + first &&
+                begin == generated->close && begin - generated->open == length) {
+                // Three tildes at the start of a line open a code fence.
+                doc.replaceAt(begin, begin + length, input, 1, false, group);
+                markChanged();
+                return;
+            }
+            doc.move(begin + input.size());
+            tab().desiredColumn.reset();
+            tab().caretAtWrapEnd = false;
+            revealCursor = true;
+            return;
+        }
+        const bool finishesOpening = input.size() == 1 && begin > start && doc.text[begin - 1] == marker &&
+            (begin == start + 1 || doc.text[begin - 2] != marker);
+        if (finishesOpening || input.size() == length) {
+            doc.insertMarkdownPair(begin, marker, input.size());
+            markChanged();
+            return;
+        }
+    }
     if (begin == end && input.size() == 1) {
         const char typed = input.front();
         // A quote inside a word is an apostrophe, so "don't" stays a plain quote.
@@ -1765,6 +2228,8 @@ void App::insertText(std::string_view input, Document::EditGroup group)
 
 void App::markChanged()
 {
+    lineTops.clear();
+    tab().caretAtWrapEnd = false;
     writing = {};
     autoPair.reset();
     undoHistoryFirst = false;
@@ -1797,7 +2262,7 @@ bool App::writeTemporaryDraft(std::size_t index)
     const auto& file = entry.temporaryPath;
     if (file.empty() || !isTemporaryDraftPath(file, draftDirectory) ||
         !samePath(canonicalPath(file), file) ||
-        !changeHistory({file}, true, entry.name()) || !writeFileAtomically(file, entry.document.text, false)) {
+        !writeFileAtomically(file, entry.document.text, false) || !changeHistory({file}, true, entry.name())) {
         entry.retryRecoveryAt = Clock::now() + 30s;
         setStatus("Could not store a temporary copy. Your changes remain open.");
         return false;
@@ -1918,9 +2383,7 @@ void App::open(fs::path file)
 
 void App::openReference(ReferenceDoc reference)
 {
-    finishColor(true);
-    settings = false;
-    settingsDropdown.reset();
+    dismissSettings();
     const auto existing = std::find_if(tabs.begin(), tabs.end(), [reference](const EditorTab& entry) {
         return entry.referenceDoc == reference;
     });
@@ -1931,7 +2394,7 @@ void App::openReference(ReferenceDoc reference)
     EditorTab entry;
     entry.referenceDoc = reference;
     const bool shortcuts = reference == ReferenceDoc::shortcuts;
-    entry.untitledName = shortcuts ? "Shortcuts.md" : "Credits.md";
+    entry.untitledName = shortcuts ? "Shortcuts.md" : "Credits & License.md";
     entry.document.reset(shortcuts ? ReferenceText::shortcuts : ReferenceText::credits);
     tabs.push_back(std::move(entry));
     activate(tabs.size() - 1);
@@ -1944,33 +2407,6 @@ void App::newDocument()
     tabs.push_back(std::move(fresh));
     if (panel != Panel::files || !sidebar) showPanel(Panel::files);
     activate(tabs.size() - 1);
-}
-
-int App::confirmClose(const std::string& message, bool all)
-{
-    if (!all) {
-        const auto choice = chooseAction("Unsaved changes", message, {"Discard", "Save"}, 1);
-        constexpr std::array choices{2, 1};
-        return choice < 0 ? 0 : choices[choice];
-    }
-    const auto choice = chooseAction("Unsaved changes", message,
-                                     {"Discard", "Discard All", "Save All", "Save"}, 3);
-    constexpr std::array choices{2, 4, 3, 1};
-    return choice < 0 ? 0 : choices[choice];
-}
-
-bool App::finishClosing(std::size_t index, int choice)
-{
-    if (choice == 1 || choice == 3) return save(index);
-    if (choice != 2 && choice != 4) return false;
-    auto& entry = tabs[index];
-    if (entry.temporaryPath.empty()) return true;
-    auto pending = entry.temporaryPath;
-    retireTemporaryDraft(entry);
-    if (!entry.temporaryPath.empty()) return false;
-    clearedHistory = {std::move(pending)};
-    undoHistoryFirst = true;
-    return true;
 }
 
 int App::chooseAction(const char* title, const std::string& message, const std::vector<const char*>& labels, int primary)
@@ -2007,7 +2443,7 @@ int App::chooseAction(const char* title, const std::string& message, const std::
         SDL_RenderPresent(canvas.renderer);
         SDL_Event event{};
         if (!SDL_WaitEvent(&event)) return -1;
-        if (event.type == SDL_QUIT) { SDL_PushEvent(&event); return -1; }
+        if (isCloseRequest(event)) { SDL_PushEvent(&event); return -1; }
         handleGamepadDevice(event);
         if (event.type == SDL_WINDOWEVENT && changesWindowGeometry(event.window.event)) resize();
         if (event.type == SDL_KEYDOWN || event.type == SDL_CONTROLLERBUTTONDOWN) {
@@ -2239,7 +2675,7 @@ std::optional<std::string> App::promptText(const char* title, std::string value,
             if (blinking) continue;
             return {};
         }
-        if (event.type == SDL_QUIT) {
+        if (isCloseRequest(event)) {
             SDL_PushEvent(&event);
             return {};
         }
@@ -2423,7 +2859,7 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
             if (blinking) continue;
             return {};
         }
-        if (event.type == SDL_QUIT) { SDL_PushEvent(&event); return {}; }
+        if (isCloseRequest(event)) { SDL_PushEvent(&event); return {}; }
         handleGamepadDevice(event);
         if (event.type == SDL_WINDOWEVENT && changesWindowGeometry(event.window.event)) resize();
         if (event.type == SDL_MOUSEMOTION) { mouseX = event.motion.x; mouseY = event.motion.y; }
@@ -2857,53 +3293,48 @@ bool App::applyRename(const FileRow& row, std::string_view name)
     return true;
 }
 
-bool App::canClose(std::size_t index)
+bool App::keepTemporaryDraft(std::size_t index)
 {
-    if (!tabs[index].dirty()) return true;
-    activate(index);
-    draw();
-    const int choice = confirmClose("Save changes to " + displayFileName(fs::u8path(tab().name())) + " before closing?");
-    return finishClosing(index, choice);
+    return !tabs[index].dirty() || writeTemporaryDraft(index);
+}
+
+bool App::isCloseRequest(const SDL_Event& event) const
+{
+    return event.type == SDL_QUIT ||
+           (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE &&
+            event.window.windowID == SDL_GetWindowID(window));
 }
 
 bool App::closeAll(bool quitting)
 {
-    int remainingChoice = 0;
-    while (!tabs.empty()) {
-        if (tab().dirty()) {
-            draw();
-            const auto choice = remainingChoice ? remainingChoice :
-                confirmClose("Save changes to " + displayFileName(fs::u8path(tab().name())) + " before closing?",
-                             tabs.size() > 1);
-            if (!finishClosing(activeTab, choice)) return false;
-            if (choice == 3 || choice == 4) remainingChoice = choice;
-        }
-        if (tabs.size() == 1) {
-            if (!quitting) removeTab(0);
-            return true;
-        }
-        removeTab(activeTab);
+    bool keptDraft = false;
+    bool storedAll = true;
+    for (std::size_t index = 0; index < tabs.size(); ++index) {
+        keptDraft = keptDraft || tabs[index].dirty();
+        if (!keepTemporaryDraft(index)) storedAll = false;
+    }
+    if (!storedAll) return false;
+    inlineRename.reset();
+    if (!quitting) {
+        tabs.erase(tabs.begin() + 1, tabs.end());
+        activeTab = 0;
+        removeTab(0);
+        if (keptDraft) setStatus("Kept unsaved changes as temporary drafts.");
     }
     return true;
 }
 
 void App::closeTab(std::size_t index)
 {
-    const auto& entry = tabs[index];
-    if (entry.document.path.empty() && entry.dirty()) {
-        std::error_code error;
-        const bool currentCopy = entry.recoveryWritten && !entry.firstEdit &&
-                                 fs::is_regular_file(entry.temporaryPath, error);
-        if (!currentCopy && !writeTemporaryDraft(index)) return;
-        removeTab(index);
-        setStatus("Kept as a temporary draft.");
-    } else if (canClose(index)) {
-        removeTab(index);
-    }
+    const bool keptDraft = tabs[index].dirty();
+    if (!keepTemporaryDraft(index)) return;
+    removeTab(index);
+    if (keptDraft) setStatus("Kept as a temporary draft.");
 }
 
 void App::removeTab(std::size_t index)
 {
+    inlineRename.reset();
     stopDragging();
     const auto current = activeTab;
     tabs.erase(tabs.begin() + index);
@@ -2951,9 +3382,9 @@ bool App::applyEditorFont(int index)
     }
     fontChoice = index;
     customEditorFont = false;
+    lineTops.clear();
     for (auto& editor : tabs) {
-        if (editor.referenceDoc) continue;
-        editor.scrollX = 0;
+        editor.caretAtWrapEnd = false;
         editor.desiredColumn.reset();
     }
     revealCursor = true;
@@ -3000,6 +3431,11 @@ void App::loadSettings()
             const auto result = std::from_chars(value.data(), end, storedZoom);
             if (result.ec == std::errc{} && result.ptr == end &&
                 storedZoom >= minZoom && storedZoom <= maxZoom) zoom = storedZoom;
+        } else if (key == "editor_width") {
+            if (value == "0") fullEditorWidth = true;
+            else if (const auto storedWidth = parseEditorWidth(value)) editorWidth = *storedWidth;
+        } else if (key == "editor_full_width") {
+            fullEditorWidth = value == "on";
         } else if (key == "writing_language") {
             for (std::size_t i = 0; i < writingLanguageKeys.size(); ++i) {
                 if (value == writingLanguageKeys[i]) writingLanguage = static_cast<WritingLanguage>(i);
@@ -3007,7 +3443,9 @@ void App::loadSettings()
         } else if (key == "writing_folder") {
             writingFolder = fs::u8path(value);
         } else if (key == "writing_view") {
-            writingView = value == "translation" ? WritingView::translation : WritingView::synonyms;
+            for (std::size_t i = 0; i < writingViewKeys.size(); ++i) {
+                if (value == writingViewKeys[i]) writingView = static_cast<WritingView>(i);
+            }
         } else if (key == "palette_version") {
             legacyPalette = value == "1";
             oldSettings = value != "3";
@@ -3059,10 +3497,12 @@ void App::saveSettings()
     output << "sidebar_visible=" << (savedSidebar ? "on" : "off") << '\n';
     output << "sidebar_panel=" << sidebarPanelKeys[static_cast<std::size_t>(savedPanel)] << '\n';
     output << "editor_mode=" << (mode == Mode::edit ? "edit" : "live") << '\n';
+    output << "editor_width=" << editorWidth << '\n';
+    output << "editor_full_width=" << (fullEditorWidth ? "on" : "off") << '\n';
     output << "editor_zoom=" << zoom << '\n';
     output << "writing_language=" << writingLanguageKeys[static_cast<std::size_t>(writingLanguage)] << '\n';
     output << "writing_folder=" << writingFolder.u8string() << '\n';
-    output << "writing_view=" << (writingView == WritingView::translation ? "translation" : "synonyms") << '\n';
+    output << "writing_view=" << writingViewKeys[static_cast<std::size_t>(writingView)] << '\n';
     output << "theme=" << modeKeys[static_cast<std::size_t>(themeMode)] << '\n';
     for (std::size_t i = 0; i < colorRoles.size(); ++i) {
         output << "custom." << colorKeys[i] << '=' << colorHex(customColors[colorRoles[i]]) << '\n';
@@ -3093,30 +3533,37 @@ void App::updateTheme(bool refreshSystem)
 #endif
 }
 
+
+const SettingsPageLayout& App::settingsLayout() const
+{
+    return settingsPages[static_cast<std::size_t>(settingsPage)];
+}
+
+int App::settingsContentHeight() const
+{
+    const auto& layout = settingsLayout();
+    const int count = settingsDropdown ? dropdownLabels(*settingsDropdown).count
+                                      : static_cast<int>(layout.end - layout.first);
+    return settingsRowTop + count * touchTarget + 8;
+}
+
 SDL_Rect App::settingsRect() const
 {
     const int top = topHeight + 8;
     constexpr int popupWidth = 412;
-    return {width - popupWidth - 12, top, popupWidth, std::min(settingsContentHeight, height - top - 8)};
+    return {width - popupWidth - 12, top, popupWidth, std::min(settingsContentHeight(), height - top - 8)};
+}
+
+SDL_Rect App::settingsBackRect() const
+{
+    const auto popup = settingsRect();
+    return {popup.x + 4, popup.y + 2, touchTarget, touchTarget};
 }
 
 SDL_Rect App::dropdownMenu() const
 {
     const auto popup = settingsRect();
-    const auto trigger = settingsRow(*settingsDropdown);
-    const int count = dropdownLabels(*settingsDropdown).count;
-    const int top = popup.y + settingsRowTop;
-    const int bottom = popup.y + popup.h - 8;
-    const int below = trigger.y + trigger.h + 4;
-    const int above = trigger.y - 4;
-    const int roomBelow = bottom - below;
-    const int roomAbove = above - top;
-    const bool openBelow = roomBelow >= count * touchTarget || roomBelow >= roomAbove;
-    const int available = std::max(roomBelow, roomAbove);
-    const int room = available >= 32 * count ? available : bottom - top;
-    const int menuHeight = count * std::min(touchTarget, room / count);
-    const int y = openBelow ? below : above - menuHeight;
-    return {trigger.x, std::clamp(y, top, bottom - menuHeight), trigger.w, menuHeight};
+    return {popup.x + 12, popup.y + settingsRowTop, popup.w - 24, popup.h - settingsRowTop - 8};
 }
 
 int App::dropdownSelection(SettingsRow row) const
@@ -3125,10 +3572,16 @@ int App::dropdownSelection(SettingsRow row) const
     return row == themeSetting ? static_cast<int>(themeMode) : static_cast<int>(autosaveChoice);
 }
 
+void App::closeSettingsDropdown()
+{
+    settingsDropdown.reset();
+    settingsScroll = std::min(settingsScroll, settingsScrollLimit());
+}
+
 void App::chooseDropdownOption(int index)
 {
     const auto row = *settingsDropdown;
-    settingsDropdown.reset();
+    closeSettingsDropdown();
     if (row == themeSetting) {
         changeMode(static_cast<ThemeMode>(index));
     } else if (row == fontSetting) {
@@ -3147,13 +3600,13 @@ void App::chooseDropdownOption(int index)
 SDL_Rect App::settingsRow(std::size_t index) const
 {
     const auto popup = settingsRect();
-    return {popup.x + 12, popup.y + settingsRowTop + static_cast<int>(index) * touchTarget - settingsScroll,
-            popup.w - 24, touchTarget};
+    const int offset = static_cast<int>(index - settingsLayout().first) * touchTarget;
+    return {popup.x + 12, popup.y + settingsRowTop + offset - settingsScroll, popup.w - 24, touchTarget};
 }
 
 int App::settingsScrollLimit() const
 {
-    return settingsContentHeight - settingsRect().h;
+    return std::max(0, settingsContentHeight() - settingsRect().h);
 }
 
 SDL_Rect App::hexField(std::size_t index) const
@@ -3167,6 +3620,49 @@ SDL_Rect App::swatch(std::size_t index) const
     const auto row = settingsRow(colorSettings + index);
     return {row.x + row.w - touchTarget, row.y, touchTarget, touchTarget};
 }
+
+SDL_Rect App::editorWidthField() const
+{
+    const auto row = settingsRow(editorWidthSetting);
+    return {row.x + row.w - 181, row.y + 9, 122, row.h - 18};
+}
+
+SDL_Rect App::editorWidthToggle() const
+{
+    const auto row = settingsRow(editorWidthSetting);
+    return {row.x + row.w - touchTarget, row.y, touchTarget, row.h};
+}
+
+void App::setEditorWidth(int width, bool full)
+{
+    if (editorWidth == width && fullEditorWidth == full) return;
+    editorWidth = width;
+    fullEditorWidth = full;
+    tab().desiredColumn.reset();
+    revealCursor = true;
+    saveSettings();
+}
+
+void App::finishEditorWidth(bool save)
+{
+    if (!editorWidthInput) return;
+    const auto value = save ? parseEditorWidth(editorWidthInput->text) : std::nullopt;
+    editorWidthInput.reset();
+    tab().desiredColumn.reset();
+    revealCursor = true;
+    if (value) setEditorWidth(*value, false);
+}
+
+void App::inputEditorWidth(std::string_view input)
+{
+    if (!editorWidthInput || input.empty() || input.find_first_not_of("0123456789") != std::string_view::npos) return;
+    auto& field = *editorWidthInput;
+    if (field.text.size() - field.selected().size() + input.size() > 9) return;
+    field.replace(input, Document::EditGroup::typing);
+    tab().desiredColumn.reset();
+    revealCursor = true;
+}
+
 void App::changeMode(ThemeMode mode)
 {
     finishColor(true);
@@ -3220,6 +3716,124 @@ void App::inputColor(std::string_view input)
     updateTheme();
 }
 
+
+std::string_view App::settingsLabel(SettingsRow row) const
+{
+    switch (row) {
+    case editorThemeCategory: return settingsPages[static_cast<std::size_t>(SettingsPage::editorTheme)].title;
+    case filesCategory: return "Files & recovery";
+    case fontSetting: return "Editor font";
+    case editorWidthSetting: return "Editor width";
+    case themeSetting: return "Theme";
+    case countsSetting: return showCounts ? "Words and characters: Shown" : "Words and characters: Hidden";
+    case resetColorsSetting: return "Reset colors";
+    case autosaveSetting: return "Autosave interval";
+    case temporarySetting: return "Temporary recovery after 5 minutes";
+    case filesSetting: return showHistory ? "Files: All files" : "Files: Open files only";
+    case fileDialogSetting:
+#ifdef _WIN32
+        return systemFileDialogs ? "File dialogs: System default" : "File dialogs: OniMD";
+#else
+        return "File dialogs: OniMD";
+#endif
+    case focusSetting: return focusMode ? "Exit focus mode" : "Enter focus mode";
+    case fullscreenSetting: return isFullscreen() ? "Exit fullscreen" : "Enter fullscreen";
+    case shortcutsSetting: return "Shortcuts";
+    case creditsSetting: return "Credits & license";
+    default: return {};
+    }
+}
+
+int& App::activeSettingsScroll()
+{
+    return settingsDropdown ? dropdownScroll : settingsScroll;
+}
+
+void App::showSettingsPage(SettingsPage page)
+{
+    settings = true;
+    settingsPage = page;
+    settingsDropdown.reset();
+    settingsFocus.reset();
+    dropdownFocus.reset();
+    settingsScroll = 0;
+    dropdownScroll = 0;
+}
+
+void App::dismissSettings()
+{
+    finishEditorWidth(true);
+    finishColor(!colorPicker);
+    settings = false;
+    settingsDropdown.reset();
+    settingsFocus.reset();
+}
+
+void App::revealSettingsRow(int index)
+{
+    const int available = std::max(touchTarget, settingsRect().h - settingsRowTop - 8);
+    auto& scroll = activeSettingsScroll();
+    scroll = std::clamp(scroll, std::max(0, (index + 1) * touchTarget - available), index * touchTarget);
+}
+
+void App::activateSettingsRow(SettingsRow row)
+{
+    if (row != editorWidthSetting) finishEditorWidth(true);
+    finishColor(true);
+    switch (row) {
+    case editorThemeCategory: showSettingsPage(SettingsPage::editorTheme); break;
+    case filesCategory: showSettingsPage(SettingsPage::files); break;
+    case fontSetting:
+    case themeSetting:
+    case autosaveSetting:
+        settingsDropdown = row;
+        dropdownFocus.reset();
+        dropdownScroll = 0;
+        revealSettingsRow(std::max(0, dropdownSelection(row)));
+        break;
+    case editorWidthSetting:
+        if (!editorWidthInput) {
+            editorWidthInput.emplace();
+            editorWidthInput->reset(std::to_string(editorWidth));
+            editorWidthInput->move(editorWidthInput->text.size(), true);
+        }
+        break;
+    case resetColorsSetting:
+        if (themeMode == ThemeMode::custom) customColors = defaultColors(systemLight);
+        updateTheme();
+        saveSettings();
+        break;
+    case countsSetting:
+        showCounts = !showCounts;
+        panelScroll = std::min(panelScroll, sidebarScrollLimit());
+        saveSettings();
+        break;
+    case filesSetting:
+        showHistory = !showHistory;
+        selectedHistory.reset();
+        panelScroll = std::min(panelScroll, sidebarScrollLimit());
+        saveSettings();
+        break;
+#ifdef _WIN32
+    case fileDialogSetting:
+        systemFileDialogs = !systemFileDialogs;
+        saveSettings();
+        break;
+#endif
+    case focusSetting: toggleFocusMode(); break;
+    case fullscreenSetting:
+        dismissSettings();
+        toggleFullscreen();
+        break;
+    case shortcutsSetting: openReference(ReferenceDoc::shortcuts); break;
+    case creditsSetting: openReference(ReferenceDoc::credits); break;
+    default:
+        if (row >= colorSettings && row < resetColorsSetting) selectColor(colorRoles[row - colorSettings]);
+        break;
+    }
+}
+
+
 void App::settingsKey(SDL_Keysym key)
 {
     const bool command = (key.mod & (KMOD_CTRL | KMOD_GUI)) != 0;
@@ -3236,27 +3850,47 @@ void App::settingsKey(SDL_Keysym key)
         const int index = dropdownFocus.value_or(std::max(0, dropdownSelection(*settingsDropdown)));
         const int last = dropdownLabels(*settingsDropdown).count - 1;
         switch (key.sym) {
-        case SDLK_ESCAPE: settingsDropdown.reset(); break;
+        case SDLK_ESCAPE: closeSettingsDropdown(); return;
         case SDLK_SPACE:
         case SDLK_RETURN:
-        case SDLK_KP_ENTER: chooseDropdownOption(index); break;
+        case SDLK_KP_ENTER: chooseDropdownOption(index); return;
         case SDLK_UP: dropdownFocus = std::max(0, index - 1); break;
         case SDLK_DOWN: dropdownFocus = std::min(last, index + 1); break;
         case SDLK_HOME: dropdownFocus = 0; break;
         case SDLK_END: dropdownFocus = last; break;
-        default: break;
+        default: return;
+        }
+        revealSettingsRow(*dropdownFocus);
+        return;
+    }
+    if (editorWidthInput) {
+        if (key.sym == SDLK_ESCAPE) finishEditorWidth(false);
+        else if (key.sym == SDLK_RETURN || key.sym == SDLK_KP_ENTER || key.sym == SDLK_TAB) {
+            if (parseEditorWidth(editorWidthInput->text)) finishEditorWidth(true);
+        } else if (command && key.sym == SDLK_v) {
+            const std::unique_ptr<char, decltype(&SDL_free)> clipboard(SDL_GetClipboardText(), SDL_free);
+            if (clipboard) inputEditorWidth(clipboard.get());
+        } else if (editField(*editorWidthInput, key)) {
+            tab().desiredColumn.reset();
+            revealCursor = true;
         }
         return;
     }
     if (key.sym == SDLK_ESCAPE) {
         if (colorInput) finishColor(false);
-        else settings = false;
-    } else if (colorInput) {
+        else if (settingsPage == SettingsPage::root || settingsPage == SettingsPage::onigiri) dismissSettings();
+        else showSettingsPage(SettingsPage::root);
+        return;
+    }
+    if (colorInput) {
         if (key.sym == SDLK_RETURN || key.sym == SDLK_KP_ENTER || key.sym == SDLK_TAB) {
             if (!parseHexColor(colorDraft)) return;
             const auto next = (static_cast<std::size_t>(*colorInput) + ((key.mod & KMOD_SHIFT) ? 2 : 1)) % colorRoles.size();
             finishColor(true);
-            if (key.sym == SDLK_TAB) selectColor(colorRoles[next]);
+            if (key.sym == SDLK_TAB) {
+                selectColor(colorRoles[next]);
+                revealSettingsRow(static_cast<int>(colorSettings + next - settingsLayout().first));
+            }
         } else if (key.sym == SDLK_BACKSPACE) {
             if (colorSelected) colorDraft = "#";
             else if (colorDraft.size() > 1) colorDraft.pop_back();
@@ -3268,6 +3902,19 @@ void App::settingsKey(SDL_Keysym key)
             const std::unique_ptr<char, decltype(&SDL_free)> clipboard(SDL_GetClipboardText(), SDL_free);
             if (clipboard) inputColor(clipboard.get());
         }
+        return;
+    }
+
+    const auto& layout = settingsLayout();
+    if (key.sym == SDLK_RETURN || key.sym == SDLK_KP_ENTER || key.sym == SDLK_SPACE) {
+        activateSettingsRow(settingsFocus.value_or(layout.first));
+    } else if (key.sym == SDLK_UP || key.sym == SDLK_DOWN || key.sym == SDLK_TAB) {
+        const int direction = key.sym == SDLK_UP || (key.sym == SDLK_TAB && (key.mod & KMOD_SHIFT)) ? -1 : 1;
+        const int count = static_cast<int>(layout.end - layout.first);
+        const int index = settingsFocus ? static_cast<int>(*settingsFocus - layout.first) : direction < 0 ? count : -1;
+        const int next = std::clamp(index + direction, 0, count - 1);
+        settingsFocus = static_cast<SettingsRow>(layout.first + next);
+        revealSettingsRow(next);
     }
 }
 
@@ -3291,6 +3938,7 @@ void App::chooseSwatch(int index)
     finishColor(true);
 }
 
+
 void App::clickSettings()
 {
     if (colorPicker) {
@@ -3300,79 +3948,62 @@ void App::clickSettings()
         finishColor(false);
         return;
     }
-    if (hit(popupCloseRect(settingsRect()))) {
-        SDL_Keysym key{};
-        key.sym = SDLK_ESCAPE;
-        settingsKey(key);
+    const auto popup = settingsRect();
+    if (!hit(popup) || hit(popupCloseRect(popup))) {
+        dismissSettings();
+        return;
+    }
+    const bool canGoBack = settingsDropdown || (settingsPage != SettingsPage::root && settingsPage != SettingsPage::onigiri);
+    if (canGoBack && hit(settingsBackRect())) {
+        if (settingsDropdown) closeSettingsDropdown();
+        else {
+            finishEditorWidth(true);
+            finishColor(true);
+            showSettingsPage(SettingsPage::root);
+        }
         return;
     }
     if (settingsDropdown) {
         const auto menu = dropdownMenu();
-        const int count = dropdownLabels(*settingsDropdown).count;
-        if (hit(menu)) chooseDropdownOption((mouseY - menu.y) / (menu.h / count));
-        else settingsDropdown.reset();
+        if (hit(menu)) {
+            const int index = (mouseY - menu.y + dropdownScroll) / touchTarget;
+            if (index < dropdownLabels(*settingsDropdown).count) chooseDropdownOption(index);
+        }
         return;
     }
-    const auto popup = settingsRect();
-    const bool overBody = hit(popup) && mouseY >= popup.y + touchTarget;
-    if (!hit(popup)) {
+    if (mouseY < popup.y + settingsRowTop || mouseY >= popup.y + popup.h - 4) return;
+
+    const auto& layout = settingsLayout();
+    const auto index = layout.first + static_cast<std::size_t>((mouseY - popup.y - settingsRowTop + settingsScroll) / touchTarget);
+    if (index >= layout.end || !hit(settingsRow(index))) {
+        finishEditorWidth(true);
         finishColor(true);
-        settings = false;
         return;
-    }
-    if (!overBody) return;
-    if (hit(settingsRow(shortcutsSetting))) { openReference(ReferenceDoc::shortcuts); return; }
-    if (hit(settingsRow(creditsSetting))) { openReference(ReferenceDoc::credits); return; }
-#ifdef _WIN32
-    if (hit(settingsRow(fileDialogSetting))) {
-        finishColor(true);
-        systemFileDialogs = !systemFileDialogs;
-        saveSettings();
-        return;
-    }
-#endif
-    for (const auto row : {autosaveSetting, fontSetting, themeSetting}) {
-        if (hit(settingsRow(row))) {
-            finishColor(true);
-            settingsDropdown = row;
-            dropdownFocus.reset();
-            return;
-        }
-    }
-    for (std::size_t i = 0; i < colorRoles.size(); ++i) {
-        if (hit(swatch(i))) {
-            enableGamepads();
-            selectColor(colorRoles[i]);
-            colorPicker = true;
-            colorChoice = 0;
-            return;
-        }
-        if (hit(settingsRow(colorSettings + i))) {
-            selectColor(colorRoles[i]);
-            return;
-        }
     }
 
-    finishColor(true);
-    if (hit(settingsRow(resetColorsSetting))) {
-        if (themeMode == ThemeMode::custom) customColors = defaultColors(systemLight);
-        updateTheme();
-        saveSettings();
-    } else if (hit(settingsRow(focusSetting))) {
-        toggleFocusMode();
-    } else if (hit(settingsRow(fullscreenSetting))) {
-        toggleFullscreen();
-    } else if (hit(settingsRow(countsSetting))) {
-        showCounts = !showCounts;
-        panelScroll = std::min(panelScroll, sidebarScrollLimit());
-        saveSettings();
-    } else if (hit(settingsRow(filesSetting))) {
-        showHistory = !showHistory;
-        selectedHistory.reset();
-        panelScroll = std::min(panelScroll, sidebarScrollLimit());
-        saveSettings();
+    settingsFocus.reset();
+    const auto row = static_cast<SettingsRow>(index);
+    if (row == editorWidthSetting && hit(editorWidthToggle())) {
+        finishColor(true);
+        const int width = editorWidthInput ? parseEditorWidth(editorWidthInput->text).value_or(editorWidth) : editorWidth;
+        editorWidthInput.reset();
+        setEditorWidth(width, !fullEditorWidth);
+        return;
     }
+    if (row == editorWidthSetting && editorWidthInput) {
+        if (hit(editorWidthField())) placeFieldCaret(canvas, editorWidthField(), *editorWidthInput, mouseX, true, false);
+        return;
+    }
+    if (row >= colorSettings && row < resetColorsSetting && hit(swatch(row - colorSettings))) {
+        enableGamepads();
+        selectColor(colorRoles[row - colorSettings]);
+        colorPicker = true;
+        colorChoice = 0;
+        return;
+    }
+    activateSettingsRow(row);
 }
+
 bool App::isFullscreen() const
 {
     return window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
@@ -3389,8 +4020,8 @@ void App::toggleFullscreen()
 
 void App::toggleFocusMode()
 {
+    dismissSettings();
     focusMode = !focusMode;
-    settings = false;
     searchFocused = false;
     revealCursor = true;
 }
@@ -3498,6 +4129,8 @@ void App::selectMatch(std::size_t index)
     activeMatch = index;
     document().move(offset + query.size());
     document().move(offset, true);
+    tab().caretAtWrapEnd = false;
+    tab().caretAtWrapEnd = false;
     tab().desiredColumn.reset();
     revealCursor = true;
 
@@ -3598,9 +4231,57 @@ void App::apply(const Format& format, bool useLineAtEnd)
     }
     markChanged();
 }
+
+SpellingDictionary& App::spelling()
+{
+    if (!spellingDictionary) spellingDictionary.emplace(writingFolder, bundledDictionaryFolder());
+    return *spellingDictionary;
+}
+
+TextRanges App::spellingWords(std::size_t row, const TextRanges& excluded) const
+{
+    const auto& doc = document();
+    if (doc.codeLines[row]) return {};
+    const auto line = doc.line(row);
+    const auto start = doc.lines[row];
+    const auto& comments = doc.commentRanges[row];
+    auto offset = blockPrefixEnd(line, headingLevel(line), doc.listItems[row]);
+    TextRanges words;
+    while ((offset = line.find_first_not_of(" \t", offset)) != std::string_view::npos) {
+        const auto chunkEnd = std::min(line.find_first_of(" \t", offset), line.size());
+        const auto chunk = line.substr(offset, chunkEnd - offset);
+        const auto email = chunk.find('.') == std::string_view::npos ? std::string_view::npos : chunk.find('@');
+        const auto address = std::min({chunk.find("://"), chunk.find("www."), email});
+        auto proseEnd = chunkEnd;
+        if (address != std::string_view::npos) {
+            const auto separator = chunk.find_last_of("([<", address);
+            proseEnd = separator == std::string_view::npos ? offset : offset + separator + 1;
+        }
+        while (offset < proseEnd) {
+            const auto [first, last] = doc.writingWordAt(start + offset);
+            const auto begin = first - start;
+            const auto end = last - start;
+            if (end <= offset) {
+                offset = doc.next(start + offset) - start;
+                continue;
+            }
+            offset = end;
+            const auto word = line.substr(begin, end - begin);
+            const auto overlaps = [&](const auto& range) { return begin < range.second && end > range.first; };
+            if (word.size() <= 100 && word.find_first_of("0123456789") == std::string_view::npos &&
+                std::none_of(excluded.begin(), excluded.end(), overlaps) &&
+                std::none_of(comments.begin(), comments.end(), overlaps)) {
+                words.emplace_back(begin, end);
+            }
+        }
+        offset = chunkEnd;
+    }
+    return words;
+}
+
 void App::updateWriting()
 {
-    if (!writingDictionary) {
+    if (!writingDictionary && writingView == WritingView::synonyms) {
         writingDictionary.emplace(writingFolder.empty() ? bundledDictionaryFolder() : writingFolder);
     }
     if (writingView == WritingView::translation && !translationDictionary) {
@@ -3635,10 +4316,30 @@ void App::updateWriting()
     writing.word = word;
     if (word.empty()) return;
 
+    if (canComplete) lookupWritingCompletion(word);
+    if (writingView == WritingView::spelling) {
+        const auto row = doc.rowAt(begin);
+        const auto line = layout(row);
+        const auto words = spellingWords(row, line.spellingExcluded);
+        const auto start = doc.lines[row];
+        if (std::find(words.begin(), words.end(), std::pair{begin - start, end - start}) == words.end()) return;
+        auto& dictionary = spelling();
+        if (!dictionary.available(writingLanguage)) return;
+        writing.spellingCorrect = dictionary.correct(word, writingLanguage);
+        if (!*writing.spellingCorrect) writing.alternatives = dictionary.suggestions(word, writingLanguage);
+        return;
+    }
     lookupWritingAlternatives(word);
-    if (!canComplete || !writing.alternatives.empty() || !writingDictionary->available(writingLanguage) ||
-        (writingView == WritingView::translation && writingDictionary->contains(word, writingLanguage))) return;
+}
 
+void App::lookupWritingCompletion(std::string_view word)
+{
+    if (!writingDictionary) writingDictionary.emplace(writingFolder.empty() ? bundledDictionaryFolder() : writingFolder);
+    if (!writingDictionary->available(writingLanguage)) return;
+
+    const auto& doc = document();
+    const std::string_view contents(doc.text);
+    const auto begin = writing.begin;
     const auto prefix = WritingDictionary::fold(word);
     auto offset = begin;
     for (int count = 0; count < 64 && offset > 0 && begin - offset < 4096; ++count) {
@@ -3653,7 +4354,6 @@ void App::updateWriting()
         }
     }
     if (writing.completion.empty()) writing.completion = writingDictionary->complete(word, writingLanguage);
-    if (!writing.completion.empty()) lookupWritingAlternatives(writing.completion);
 }
 
 void App::lookupWritingAlternatives(std::string_view word)
@@ -3692,9 +4392,9 @@ bool App::writingShortcut(bool cycleAlternatives)
         if (writing.alternatives.empty()) return false;
         const auto index = writing.highlighted ? (*writing.highlighted + 1) % writing.alternatives.size() : 0;
         writing.highlighted = index;
-        const int row = static_cast<int>(index) * synonymRowHeight;
-        const int viewHeight = std::max(synonymRowHeight, writingFooterTop() - synonymListTop);
-        panelScroll = std::clamp(panelScroll, std::max(0, row + synonymRowHeight - viewHeight), row);
+        const int row = static_cast<int>(index) * writingRowHeight;
+        const int viewHeight = std::max(writingRowHeight, writingFooterTop() - writingListTop);
+        panelScroll = std::clamp(panelScroll, std::max(0, row + writingRowHeight - viewHeight), row);
         return true;
     }
     if (writing.completion.empty()) return false;
@@ -3704,24 +4404,30 @@ bool App::writingShortcut(bool cycleAlternatives)
 
 SDL_Rect App::writingLanguageButton(std::size_t index) const
 {
-    const int available = panelWidth() - 16;
-    const int count = static_cast<int>(writingLanguageLabels.size());
-    const int choice = static_cast<int>(index);
-    const int x = available * choice / count;
-    return {8 + x, writingFooterTop() + 5, available * (choice + 1) / count - x - 2, 42};
+    constexpr std::array boundaries{0, 18, 59, 100};
+    const int available = panelWidth() - 16 - writingFolderSize;
+    const int left = available * boundaries[index] / 100;
+    const int right = available * boundaries[index + 1] / 100;
+    return {8 + left, writingFooterTop() + 5, right - left - 2, writingFolderSize};
 }
 
 SDL_Rect App::writingFolderButton() const
 {
-    return {8, writingFooterTop() + 51, panelWidth() - 16, 44};
+    return {panelWidth() - 8 - writingFolderSize, writingFooterTop() + 5, writingFolderSize, writingFolderSize};
 }
 
 SDL_Rect App::writingViewButton(std::size_t index) const
 {
     const int available = panelWidth() - 24;
-    const int left = index == 0 ? 0 : available / 2;
-    const int right = index == 0 ? available / 2 : available;
-    return {12 + left, topHeight + 92, right - left - 2, 36};
+    const int count = static_cast<int>(writingViewIcons.size());
+    const int left = available * static_cast<int>(index) / count;
+    const int right = available * static_cast<int>(index + 1) / count;
+    return {12 + left, writingViewTop, right - left - 2, touchTarget};
+}
+
+SDL_Rect App::writingWordRow() const
+{
+    return {5, topHeight + 32, panelWidth() - 11, 42};
 }
 
 void App::chooseWritingFolder()
@@ -3743,13 +4449,14 @@ void App::setWritingFolder(const fs::path& folder)
         return;
     }
     WritingDictionary loaded(selected);
-    if (!loaded.available(WritingLanguage::all)) {
-        setStatus("Choose a folder containing a readable de.tsv or en.tsv dictionary.");
+    if (!loaded.available(WritingLanguage::all) && !SpellingDictionary::hasDictionary(selected)) {
+        setStatus("Choose a folder with OniMD dictionaries or Hunspell files for German or English.");
         return;
     }
     writingFolder = samePath(selected, canonicalPath(bundledDictionaryFolder())) ? fs::path{} : selected;
     writingDictionary = std::move(loaded);
     translationDictionary.reset();
+    spellingDictionary.reset();
     writing = {};
     panelScroll = 0;
     saveSettings();
@@ -3771,7 +4478,7 @@ void App::clickWriting()
     if (mouseY >= writingFooterTop()) {
         for (std::size_t index = 0; index < writingLanguageLabels.size(); ++index) {
             if (!hit(writingLanguageButton(index))) continue;
-            const auto language = static_cast<WritingLanguage>(index);
+            const auto language = writingLanguages[index];
             if (writingLanguage != language) {
                 writingLanguage = language;
                 writing = {};
@@ -3784,11 +4491,10 @@ void App::clickWriting()
         return;
     }
     updateWriting();
-    const SDL_Rect completion{5, topHeight + 34, panelWidth() - 11, 42};
-    if (hit(completion) && !writing.completion.empty()) {
+    if (hit(writingWordRow()) && !writing.completion.empty()) {
         applyWriting(writing.completion);
-    } else if (mouseY >= synonymListTop) {
-        const auto index = static_cast<std::size_t>((mouseY - synonymListTop + panelScroll) / synonymRowHeight);
+    } else if (mouseY >= writingListTop) {
+        const auto index = static_cast<std::size_t>((mouseY - writingListTop + panelScroll) / writingRowHeight);
         if (index < writing.alternatives.size()) applyWriting(writing.alternatives[index]);
     }
 }
@@ -3811,8 +4517,6 @@ void App::shortcut(SDL_Keysym key)
         if (key.sym == SDLK_ESCAPE) return;
     }
     if (key.sym == SDLK_F10) {
-        finishColor(!colorPicker);
-        settingsDropdown.reset();
         removedDrafts.clear();
         toggleFocusMode();
         return;
@@ -3928,10 +4632,12 @@ void App::shortcut(SDL_Keysym key)
     const auto row = document().rowAt(document().cursor);
     switch (key.sym) {
     case SDLK_LEFT:
+        tab().caretAtWrapEnd = false;
         if (!extend && !command && document().hasSelection()) document().move(document().selectionStart());
         else document().move(command ? document().previousWord(document().cursor) : document().previous(document().cursor), extend);
         break;
     case SDLK_RIGHT:
+        tab().caretAtWrapEnd = false;
         if (!extend && !command && document().hasSelection()) document().move(document().selectionEnd());
         else document().move(command ? document().nextWord(document().cursor) : document().next(document().cursor), extend);
         break;
@@ -3939,22 +4645,41 @@ void App::shortcut(SDL_Keysym key)
     case SDLK_DOWN:
     case SDLK_PAGEUP:
     case SDLK_PAGEDOWN: {
-        if (!tab().desiredColumn) tab().desiredColumn = layout(row).pixel(document().cursor - document().lines[row]);
+        const auto line = layout(row);
+        const auto offset = document().cursor - document().lines[row];
+        const auto visualRow = line.caretRow(offset, tab().caretAtWrapEnd);
+        if (!tab().desiredColumn) tab().desiredColumn = line.rows[visualRow].pixel(offset);
         const bool page = key.sym == SDLK_PAGEUP || key.sym == SDLK_PAGEDOWN;
-        const int direction = key.sym == SDLK_UP || key.sym == SDLK_PAGEUP ? -1 : 1;
+        const bool up = key.sym == SDLK_UP || key.sym == SDLK_PAGEUP;
         const auto area = editorArea();
-        const int delta = direction * area.h;
-        const auto target = page ? hitRow(area.y + lineTop(row) - tab().scrollY + delta)
-            : direction < 0 ? (row ? row - 1 : 0) : std::min(row + 1, document().lines.size() - 1);
-        document().move(document().lines[target] + layout(target).position(*tab().desiredColumn), extend);
+        const int cursorY = lineTop(row) + line.top(visualRow);
+        const int delta = page ? (up ? -area.h : area.h) : up ? -1 : line.height(visualRow);
+        const int targetY = std::clamp(cursorY + delta, 0, lineTop(document().lines.size()) - 1);
+        const int screenY = area.y + targetY - tab().scrollY;
+        const auto target = hitRow(screenY);
+        const auto targetLine = layout(target);
+        moveToVisualRow(target, targetLine, hitVisualRow(target, targetLine, screenY), *tab().desiredColumn, extend);
         if (page) {
             const int limit = std::max(0, lineTop(document().lines.size()) - area.h);
             tab().scrollY = std::clamp(tab().scrollY + delta, 0, limit);
         }
         break;
     }
-    case SDLK_HOME: document().move(command ? 0 : document().lines[row], extend); break;
-    case SDLK_END: document().move(command ? document().text.size() : document().lines[row] + document().line(row).size(), extend); break;
+    case SDLK_HOME:
+    case SDLK_END: {
+        const bool home = key.sym == SDLK_HOME;
+        if (command) {
+            document().move(home ? 0 : document().text.size(), extend);
+            tab().caretAtWrapEnd = false;
+        } else {
+            const auto line = layout(row);
+            const auto visualRow = line.caretRow(document().cursor - document().lines[row], tab().caretAtWrapEnd);
+            const auto& visual = line.rows[visualRow];
+            document().move(document().lines[row] + (home ? visual.begin : visual.end), extend);
+            tab().caretAtWrapEnd = !home && visualRow + 1 < line.rows.size();
+        }
+        break;
+    }
     case SDLK_RETURN:
     case SDLK_KP_ENTER:
         if (tab().referenceDoc) return;
@@ -3980,7 +4705,12 @@ void App::shortcut(SDL_Keysym key)
         auto end = document().selectionEnd();
         if (begin == end) {
             const auto caret = begin;
-            if (key.sym == SDLK_BACKSPACE) {
+            const bool backwards = key.sym == SDLK_BACKSPACE;
+            const auto markdownPair = command ? std::nullopt : document().markdownPairDeletion(caret, backwards);
+            if (markdownPair) {
+                begin = markdownPair->first;
+                end = markdownPair->second;
+            } else if (backwards) {
                 begin = command ? document().previousWord(caret) : document().previous(caret);
                 // Removing one half of a pair the editor closed also removes the other half.
                 if (!command && autoPair && emptyPair(document(), *autoPair) &&
@@ -4007,35 +4737,50 @@ void App::shortcut(SDL_Keysym key)
     revealCursor = true;
 }
 
+void App::changeTextZoom(int steps)
+{
+    const int nextZoom = std::clamp(zoom + steps * zoomStep, minZoom, maxZoom);
+    if (zoom == nextZoom) return;
+    zoom = nextZoom;
+    tab().desiredColumn.reset();
+    revealCursor = true;
+    saveSettings();
+}
+
 void App::action(Action value)
 {
     tab().desiredColumn.reset();
+    const auto selectPanel = [&](Panel next) {
+        if (sidebarVisible() && panel == next) {
+            if (next == Panel::search) closeSearch();
+            sidebar = false;
+            searchFocused = false;
+            saveSettings();
+        } else if (next == Panel::search) {
+            openSearch();
+        } else {
+            showPanel(next);
+        }
+    };
     switch (value) {
     case Action::sidebar:
         sidebar = !sidebar;
         if (!sidebar) searchFocused = false;
         if (panel != Panel::search) saveSettings();
         break;
-    case Action::files: showPanel(Panel::files); break;
-    case Action::outline: showPanel(Panel::outline); break;
-    case Action::format: showPanel(Panel::format); break;
-    case Action::writing: showPanel(Panel::writing); break;
+    case Action::files: selectPanel(Panel::files); break;
+    case Action::outline: selectPanel(Panel::outline); break;
+    case Action::format: selectPanel(Panel::format); break;
+    case Action::writing: selectPanel(Panel::writing); break;
     case Action::smaller:
-    case Action::larger: {
-        const int nextZoom = std::clamp(zoom + (value == Action::larger ? zoomStep : -zoomStep), minZoom, maxZoom);
-        if (zoom != nextZoom) {
-            zoom = nextZoom;
-            saveSettings();
-        }
+    case Action::larger:
+        changeTextZoom(value == Action::larger ? 1 : -1);
         break;
-    }
     case Action::mode:
         mode = mode == Mode::edit ? Mode::live : Mode::edit;
         saveSettings();
         break;
-    case Action::search:
-        if (panel == Panel::search && sidebar) closeSearch(); else openSearch();
-        break;
+    case Action::search: selectPanel(Panel::search); break;
     case Action::undo:
         if (!clearedHistory.empty() && (undoHistoryFirst || document().undoHistory.empty())) {
             undoHistoryRemoval();
@@ -4047,15 +4792,18 @@ void App::action(Action value)
     case Action::redo:
         if (!document().redoHistory.empty()) { document().redo(); markChanged(); }
         break;
-    case Action::settings:
-        if (settings) finishColor(!colorPicker);
-        settingsDropdown.reset();
-        settings = !settings;
-        if (settings) {
-            settingsScroll = 0;
+    case Action::onigiri:
+    case Action::settings: {
+        const bool onigiri = value == Action::onigiri;
+        const bool sameMenu = settings && onigiri == (settingsPage == SettingsPage::onigiri);
+        if (settings) dismissSettings();
+        if (!sameMenu) {
+            showSettingsPage(onigiri ? SettingsPage::onigiri : SettingsPage::root);
+            enableGamepads();
             updateTheme(true);
         }
         break;
+    }
     }
     revealCursor = true;
 }
@@ -4096,12 +4844,9 @@ void App::click(int clicks, bool fromTouch)
 
     for (std::size_t i = firstToolbarButton(); i < toolbar.size(); ++i) {
         if (hit(toolbarRect(i))) {
-            if (toolbar[i].action != Action::settings && settings) {
-                finishColor(!colorPicker);
-                settingsDropdown.reset();
-                settings = false;
-            }
-            action(toolbar[i].action);
+            const auto tool = toolbar[i].action;
+            if (settings && tool != Action::settings && tool != Action::onigiri) dismissSettings();
+            action(tool);
             return;
         }
     }
@@ -4165,6 +4910,7 @@ void App::click(int clicks, bool fromTouch)
             const auto items = headings();
             if (index < items.size()) {
                 document().move(document().lines[items[index].row]);
+                tab().caretAtWrapEnd = false;
                 tab().desiredColumn.reset();
                 tab().scrollY = lineTop(items[index].row);
                 revealCursor = false;
@@ -4175,8 +4921,11 @@ void App::click(int clicks, bool fromTouch)
     if (focusMode || mouseY >= topHeight) {
         selectedHistory.reset();
         searchFocused = false;
-        if (clicks == 1 && (clickTask() || (!(SDL_GetModState() & KMOD_SHIFT) && clickNoteLink()))) return;
-        placeCaret((SDL_GetModState() & KMOD_SHIFT) != 0);
+        const auto modifiers = SDL_GetModState();
+        const bool extend = (modifiers & KMOD_SHIFT) != 0;
+        const bool webLinks = tab().referenceDoc || (!fromTouch && (modifiers & (KMOD_CTRL | KMOD_GUI)));
+        if (clicks == 1 && (clickTask() || (!extend && clickLink(webLinks)))) return;
+        placeCaret(extend);
         if (clicks > 1) selectWordOrLine(clicks);
         if (!fromTouch) {
             dragging = true;
@@ -4192,28 +4941,49 @@ std::optional<std::size_t> App::taskAtPointer()
     const auto& item = document().listItems[row];
     if (!item || !item->checkbox) return {};
 
-    auto line = layout(row);
-    const auto target = static_cast<float>(mouseX - editorArea().x + tab().scrollX);
+    const auto wrapped = layout(row);
+    const auto visual = hitVisualRow(row, wrapped, mouseY);
+    const auto& line = wrapped.rows[visual];
+    const auto target = static_cast<float>(mouseX - writingColumn().x);
     if (line.checkbox) {
         const auto box = *line.checkbox;
         const float radius = std::max(touchTarget, box.size + 11) / 2.0f;
-        if (std::abs(target - box.x - box.size / 2.0f) > radius) return {};
+        if (std::abs(target - box.centerX) > radius) return {};
     } else {
         const auto check = *item->checkbox;
+        if (check < line.begin || check >= line.end) return {};
         if (target < line.pixel(check - 1) || target > line.pixel(item->checkboxEnd + 1)) return {};
     }
     return row;
 }
 
-bool App::clickNoteLink()
+std::optional<Link> App::linkAtPointer(bool webLinks)
 {
-    if (mode != Mode::live || !hit(editorArea())) return false;
+    const auto area = writingColumn();
+    if ((!webLinks && mode != Mode::live) || !hit(area)) return {};
     const auto row = hitRow(mouseY);
-    const auto line = layout(row);
-    const auto x = static_cast<float>(mouseX - editorArea().x + tab().scrollX);
-    const auto link = std::find_if(line.links.begin(), line.links.end(),
-        [x](const NoteLink& target) { return x >= target.left && x < target.right; });
-    if (link == line.links.end()) return false;
+    const auto wrapped = layout(row);
+    const int y = mouseY - area.y + tab().scrollY - lineTop(row);
+    if (y >= wrapped.height()) return {};
+    const auto& line = wrapped.rows[wrapped.rowAt(y)];
+    const auto x = static_cast<float>(mouseX - area.x);
+    const auto link = std::find_if(wrapped.links.begin(), wrapped.links.end(), [&](const Link& target) {
+        if (target.web ? !webLinks : mode != Mode::live) return false;
+        if (target.begin >= line.end || target.end <= line.begin) return false;
+        return x >= line.pixel(std::max(target.begin, line.begin)) &&
+               x < line.pixel(std::min(target.end, line.end));
+    });
+    return link == wrapped.links.end() ? std::nullopt : std::optional{*link};
+}
+
+bool App::clickLink(bool webLinks)
+{
+    const auto link = linkAtPointer(webLinks);
+    if (!link) return false;
+    if (link->web) {
+        if (SDL_OpenURL(std::string(link->target).c_str()) != 0) setStatus("Could not open the link.");
+        return true;
+    }
     auto target = link->target;
     const auto hash = target.find('#');
     const std::string heading(trimRight(hash == std::string_view::npos ? std::string_view{} : target.substr(hash + 1)));
@@ -4282,8 +5052,8 @@ void App::placeCaret(bool extend)
 {
     tab().desiredColumn.reset();
     const auto row = hitRow(mouseY);
-    const auto target = static_cast<float>(std::max(mouseX, editorArea().x) - editorArea().x + tab().scrollX);
-    document().move(document().lines[row] + layout(row).position(target), extend);
+    const auto line = layout(row);
+    moveToVisualRow(row, line, hitVisualRow(row, line, mouseY), static_cast<float>(mouseX - writingColumn().x), extend);
     revealCursor = true;
 }
 
@@ -4309,11 +5079,6 @@ void App::dragSelection()
         const int distance = mouseY < area.y ? mouseY - area.y : mouseY - area.y - area.h + 1;
         const int limit = std::max(0, lineTop(document().lines.size()) - area.h);
         tab().scrollY = std::clamp(tab().scrollY + std::clamp(distance, -25, 25), 0, limit);
-    }
-    if (mouseX < area.x || mouseX >= area.x + area.w) {
-        const int distance = mouseX < area.x ? mouseX - area.x : mouseX - area.x - area.w + 1;
-        const int limit = std::max(0, static_cast<int>(std::ceil(layout(hitRow(mouseY)).width)) - area.w + 3);
-        tab().scrollX = std::clamp(tab().scrollX + std::clamp(distance, -25, 25), 0, limit);
     }
     placeCaret(true);
     revealCursor = false;
@@ -4352,7 +5117,9 @@ void App::syncViewport(bool force)
     width = windowSize.x;
     height = windowSize.y;
     renderSize = pixels;
-    settingsScroll = std::clamp(settingsScroll, 0, settingsScrollLimit());
+    tab().desiredColumn.reset();
+    auto& scroll = activeSettingsScroll();
+    scroll = std::clamp(scroll, 0, settingsScrollLimit());
 }
 ScrollArea App::scrollArea() const
 {
@@ -4362,7 +5129,7 @@ ScrollArea App::scrollArea() const
         if (panel == Panel::writing && mouseY >= writingFooterTop()) return ScrollArea::none;
         return ScrollArea::sidebar;
     }
-    if (hit(toolbarRect(toolbar.size() - 1))) return ScrollArea::none;
+    if (hit(toolbarRect(onigiriToolbarIndex)) || hit(toolbarRect(toolbar.size() - 1))) return ScrollArea::none;
     const bool overBody = mouseX >= panelWidth() && mouseX < width &&
                           mouseY >= (focusMode ? 0 : topHeight) && mouseY < height;
     return overBody ? ScrollArea::editor : ScrollArea::none;
@@ -4371,8 +5138,8 @@ ScrollArea App::scrollArea() const
 int App::sidebarScrollLimit()
 {
     if (panel == Panel::writing) {
-        return std::max(0, static_cast<int>(writing.alternatives.size()) * synonymRowHeight -
-                           std::max(0, writingFooterTop() - synonymListTop));
+        return std::max(0, static_cast<int>(writing.alternatives.size()) * writingRowHeight -
+                           std::max(0, writingFooterTop() - writingListTop));
     }
     if (panel == Panel::search) {
         return std::max(0, static_cast<int>(matches.size()) * searchRowHeight - (height - searchListTop));
@@ -4384,7 +5151,7 @@ int App::sidebarScrollLimit()
     return std::max(0, static_cast<int>(count) * (panel == Panel::outline ? outlineRowHeight : rowHeight) - available);
 }
 
-void App::scrollBy(ScrollArea area, int x, int y, int referenceY)
+void App::scrollBy(ScrollArea area, int y)
 {
     switch (area) {
     case ScrollArea::sidebar:
@@ -4395,17 +5162,13 @@ void App::scrollBy(ScrollArea area, int x, int y, int referenceY)
             const int limit = std::max(0, lineTop(document().lines.size()) - editorArea().h + 8);
             tab().scrollY = std::clamp(tab().scrollY + y, 0, limit);
         }
-        if (x != 0) {
-            const auto row = hitRow(referenceY);
-            const int limit = std::max(0, static_cast<int>(std::ceil(layout(row).width)) - editorArea().w + 3);
-            tab().scrollX = std::clamp(tab().scrollX + x, 0, limit);
-        }
         revealCursor = false;
         break;
-    case ScrollArea::settings:
-        if (y != 0) settingsDropdown.reset();
-        settingsScroll = std::clamp(settingsScroll + y, 0, settingsScrollLimit());
+    case ScrollArea::settings: {
+        auto& scroll = activeSettingsScroll();
+        scroll = std::clamp(scroll + y, 0, settingsScrollLimit());
         break;
+    }
     case ScrollArea::none:
         break;
     }
@@ -4420,7 +5183,31 @@ void App::scroll(int delta)
     touchMenu.reset();
     const auto area = scrollArea();
     const int step = area == ScrollArea::sidebar ? (panel == Panel::search ? searchRowHeight : panel == Panel::outline ? outlineRowHeight : rowHeight) : 54;
-    scrollBy(area, 0, -delta * step, mouseY);
+    scrollBy(area, -delta * step);
+}
+
+void App::mouseWheel(const SDL_MouseWheelEvent& event)
+{
+    if (touch || event.which == SDL_TOUCH_MOUSEID) return;
+    const int direction = event.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1;
+    if (settings || !(SDL_GetModState() & (KMOD_CTRL | KMOD_GUI))) {
+        wheelZoomRemainder = 0;
+        scroll(direction * event.y);
+        return;
+    }
+
+    float delta = static_cast<float>(event.y);
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+    if (event.preciseY != 0) delta = event.preciseY;
+#endif
+    delta *= direction;
+    if (!std::isfinite(delta) || delta == 0) return;
+    touchMenu.reset();
+    wheelZoomRemainder = std::clamp(wheelZoomRemainder + delta, -maxZoomSteps, maxZoomSteps);
+    const int steps = static_cast<int>(wheelZoomRemainder);
+    wheelZoomRemainder -= steps;
+    if (steps) changeTextZoom(steps);
+    if ((zoom == minZoom && delta < 0) || (zoom == maxZoom && delta > 0)) wheelZoomRemainder = 0;
 }
 
 void App::fingerEvent(const SDL_TouchFingerEvent& event, Clock::time_point now)
@@ -4467,7 +5254,6 @@ void App::moveTouch(SDL_Point point)
         if (std::max(x, y) < touchSlop) return;
         touchMenu.reset();
         gesture.phase = TouchPhase::scrolling;
-        gesture.horizontal = gesture.area == ScrollArea::editor && x > y;
     }
 
     const int dx = gesture.last.x - point.x;
@@ -4475,7 +5261,7 @@ void App::moveTouch(SDL_Point point)
     if (gesture.phase == TouchPhase::selecting) {
         if (dx != 0 || dy != 0) dragSelection();
     } else if (gesture.phase == TouchPhase::scrolling) {
-        scrollBy(gesture.area, gesture.horizontal ? dx : 0, gesture.horizontal ? 0 : dy, gesture.start.y);
+        scrollBy(gesture.area, dy);
     }
     gesture.last = point;
 }
@@ -4553,7 +5339,7 @@ void App::drawToolbar()
     const auto& ink = palette();
     if (!focusMode) {
         canvas.fill({0, 0, width, topHeight}, ink.top);
-        canvas.fill({toolbarRect(toolbarRightStart + 1).x - 5, 13, 1, 30}, ink.border);
+        if (toolbarTarget() == touchTarget) canvas.fill({toolbarRect(toolbarRightStart + 1).x - 5, 13, 1, 30}, ink.border);
         canvas.fill({0, topHeight - 1, width, 1}, ink.border);
     }
     for (std::size_t i = firstToolbarButton(); i < toolbar.size(); ++i) {
@@ -4564,7 +5350,8 @@ void App::drawToolbar()
                             (tool == Action::outline && sidebar && panel == Panel::outline) ||
                             (tool == Action::writing && writingVisible()) ||
                             (tool == Action::search && sidebar && panel == Panel::search) ||
-                            (tool == Action::settings && settings);
+                            (tool == Action::settings && settings && settingsPage != SettingsPage::onigiri) ||
+                            (tool == Action::onigiri && settings && settingsPage == SettingsPage::onigiri);
         if (active || hit(button)) {
             canvas.fill({button.x + 2, button.y + 3, button.w - 4, button.h - 6}, active ? ink.active : ink.hover);
         }
@@ -4577,8 +5364,10 @@ void App::drawToolbar()
     }
     if (focusMode) return;
     const auto leftEnd = toolbarRect(toolbarRightStart - 1);
-    canvas.fill({leftEnd.x - 6, 13, 1, 30}, ink.border);
-    canvas.fill({toolbarRect(toolbarRightStart + 3).x - 6, 13, 1, 30}, ink.border);
+    if (toolbarTarget() == touchTarget) {
+        canvas.fill({leftEnd.x - 6, 13, 1, 30}, ink.border);
+        canvas.fill({toolbarRect(toolbarRightStart + 3).x - 6, 13, 1, 30}, ink.border);
+    }
 
     const int titleStart = leftEnd.x + leftEnd.w + 8;
     const int titleEnd = toolbarRect(toolbarRightStart).x - 8;
@@ -4666,45 +5455,58 @@ void App::drawWriting()
     const int bottom = writingFooterTop();
     const SDL_Rect body{0, topHeight, side - 1, std::max(0, bottom - topHeight)};
     SDL_RenderSetClipRect(canvas.renderer, &body);
-    const bool translating = writingView == WritingView::translation;
-    const bool available = translating ? translationDictionary->available(writingLanguage)
-                                       : writingDictionary->available(writingLanguage);
-    const SDL_Rect completion{5, topHeight + 34, side - 11, 42};
+
     canvas.text("Completion", 16, topHeight + 12, 14, ink.muted);
-    if (!writing.completion.empty() && !tab().referenceDoc && hit(completion)) canvas.fill(completion, ink.hover);
-    const std::string_view display = writing.completion.empty() ? writing.word : writing.completion;
-    if (display.empty()) {
-        canvas.text("Type or select a word", 16, completion.y + 11, 15, ink.muted);
-    } else if (!writing.completion.empty() && display.substr(0, writing.word.size()) == writing.word) {
-        const float prefixWidth = canvas.text(writing.word, 16, completion.y + 8, 21, ink.muted);
-        canvas.text(display.substr(writing.word.size()), 16 + prefixWidth, completion.y + 8, 21, ink.accent);
+    const auto wordRow = writingWordRow();
+    const std::string_view word = writing.word;
+    const std::string_view completion = writing.completion;
+    if (!completion.empty() && !tab().referenceDoc && hit(wordRow)) canvas.fill(wordRow, ink.hover);
+    if (word.empty()) {
+        canvas.text("*", 16, wordRow.y + 11, 15, ink.muted);
+    } else if (!completion.empty() && completion.substr(0, word.size()) == word) {
+        const float prefixWidth = canvas.text(word, 16, wordRow.y + 8, 21, ink.muted);
+        canvas.text(completion.substr(word.size()), 16 + prefixWidth, wordRow.y + 8, 21, ink.accent);
     } else {
-        canvas.text(display, 16, completion.y + 8, 21, writing.completion.empty() ? ink.text : ink.accent);
+        canvas.text(completion.empty() ? word : completion, 16, wordRow.y + 8, 21,
+                    completion.empty() ? ink.text : ink.accent);
     }
-    canvas.fill({12, topHeight + 84, side - 25, 1}, ink.border);
-    for (std::size_t index = 0; index < writingViewLabels.size(); ++index) {
+    canvas.fill({12, writingViewTop - 5, side - 25, 1}, ink.border);
+    for (std::size_t index = 0; index < writingViewIcons.size(); ++index) {
         const auto button = writingViewButton(index);
         const bool active = writingView == static_cast<WritingView>(index);
         if (active || hit(button)) canvas.fill(button, active ? ink.active : ink.hover);
-        const auto label = writingViewLabels[index];
-        canvas.text(label, button.x + (button.w - canvas.width(label, 14)) / 2, button.y + 9, 14,
+        canvas.icon(writingViewIcons[index], button.x + button.w / 2, button.y + button.h / 2,
                     active ? ink.accent : ink.text);
     }
 
-    const SDL_Rect list{0, synonymListTop, side - 1, std::max(0, bottom - synonymListTop)};
+    const bool translating = writingView == WritingView::translation;
+    const bool checking = writingView == WritingView::spelling;
+    const bool available = translating ? translationDictionary->available(writingLanguage)
+                         : checking ? !spellingDictionary || spellingDictionary->available(writingLanguage)
+                                    : writingDictionary->available(writingLanguage);
+    const SDL_Rect list{0, writingListTop, side - 1, std::max(0, bottom - writingListTop)};
     SDL_RenderSetClipRect(canvas.renderer, &list);
-    if (!available) canvas.text("Dictionary unavailable", 16, synonymListTop + 8, 15, ink.muted);
-    else if (!writing.word.empty() && writing.alternatives.empty()) {
-        canvas.text(translating ? "No translations" : "No synonyms", 16, synonymListTop + 8, 15, ink.muted);
+    const char* message = nullptr;
+    if (!available) message = "Dictionary unavailable";
+    else if (!word.empty() && writing.alternatives.empty()) {
+        switch (writingView) {
+        case WritingView::synonyms: message = "No synonyms"; break;
+        case WritingView::translation: message = "No translations"; break;
+        case WritingView::spelling:
+            if (writing.spellingCorrect) message = *writing.spellingCorrect ? "Spelling looks correct" : "No corrections found";
+            break;
+        }
     }
+    if (message) canvas.text(message, 16, writingListTop + 8, 15, ink.muted);
+
     panelScroll = std::min(panelScroll, sidebarScrollLimit());
     const SDL_Rect terms{0, list.y, list.w - 39, list.h};
-    for (auto index = static_cast<std::size_t>(panelScroll / synonymRowHeight); index < writing.alternatives.size(); ++index) {
-        const int y = synonymListTop + static_cast<int>(index) * synonymRowHeight - panelScroll;
+    for (auto index = static_cast<std::size_t>(panelScroll / writingRowHeight); index < writing.alternatives.size(); ++index) {
+        const int y = writingListTop + static_cast<int>(index) * writingRowHeight - panelScroll;
         if (y >= bottom) break;
-        const SDL_Rect row{5, y, side - 11, synonymRowHeight};
+        const SDL_Rect row{5, y, side - 11, writingRowHeight};
         const bool active = writing.highlighted == index;
-        if (active || (!tab().referenceDoc && mouseY >= synonymListTop && mouseY < bottom && hit(row))) {
+        if (active || (!tab().referenceDoc && mouseY >= writingListTop && mouseY < bottom && hit(row))) {
             canvas.fill(row, active ? ink.active : ink.hover);
         }
         if (translating) SDL_RenderSetClipRect(canvas.renderer, &terms);
@@ -4726,21 +5528,41 @@ void App::drawWritingFooter()
     canvas.fill({0, top, side, 1}, ink.border);
     for (std::size_t index = 0; index < writingLanguageLabels.size(); ++index) {
         const auto button = writingLanguageButton(index);
-        const bool active = static_cast<WritingLanguage>(index) == writingLanguage;
+        const bool active = writingLanguages[index] == writingLanguage;
         if (active || hit(button)) canvas.fill(button, active ? ink.active : ink.hover);
         const auto label = writingLanguageLabels[index];
-        canvas.text(label, button.x + (button.w - canvas.width(label, 14)) / 2, button.y + 11, 14,
+        canvas.text(label, button.x + (button.w - canvas.width(label, 13)) / 2, button.y + 12, 13,
                     active ? ink.accent : ink.text);
     }
 
     const auto folder = writingFolderButton();
     if (hit(folder)) canvas.fill(folder, ink.hover);
-    SDL_RenderSetClipRect(canvas.renderer, &folder);
-    canvas.icon(PhosphorIcons::Icon::folder, folder.x + 17, folder.y + folder.h / 2, ink.accent);
-    canvas.text("Dictionary folder", folder.x + 34, folder.y + 3, 14, ink.text);
-    const auto name = writingFolder.empty() ? std::string("Bundled dictionaries") : writingFolder.filename().u8string();
-    canvas.text(name.empty() ? writingFolder.u8string() : name, folder.x + 34, folder.y + 22, 12, ink.muted);
-    SDL_RenderSetClipRect(canvas.renderer, nullptr);
+    canvas.icon(PhosphorIcons::Icon::books, folder.x + folder.w / 2, folder.y + folder.h / 2, ink.accent);
+}
+
+void App::drawWritingTooltip()
+{
+    auto target = writingFolderButton();
+    std::string_view label;
+    if (hit(target)) {
+        label = "Dictionary Folder";
+    } else {
+        for (std::size_t index = 0; index < writingViewLabels.size(); ++index) {
+            target = writingViewButton(index);
+            if (!hit(target)) continue;
+            label = writingViewLabels[index];
+            break;
+        }
+    }
+    if (label.empty()) return;
+
+    const auto& ink = palette();
+    const int tipWidth = static_cast<int>(std::ceil(canvas.width(label, 15))) + 22;
+    const int x = std::clamp(target.x + (target.w - tipWidth) / 2, 6, panelWidth() - tipWidth - 6);
+    const int y = target.y >= writingFooterTop() ? target.y - 33 : target.y + target.h + 2;
+    const SDL_Rect tip{x, y, tipWidth, 29};
+    canvas.fill(tip, ink.hover);
+    canvas.text(label, x + 11, y + 5, 15, ink.text);
 }
 
 void App::drawOutlineFooter()
@@ -4843,73 +5665,104 @@ void App::drawFileSidebar()
         canvas.text(label, x + 10, rect.y + rect.h + 6, 15, ink.text);
     }
 }
+
 void App::drawDocument()
 {
     const auto& ink = palette();
-    const auto area = editorArea();
+    const auto area = writingColumn();
     const auto activeRow = document().rowAt(document().cursor);
-    const auto cursorX = static_cast<int>(std::lround(layout(activeRow).pixel(document().cursor - document().lines[activeRow])));
+    const auto offset = document().cursor - document().lines[activeRow];
+    const bool checkSpelling = writingView == WritingView::spelling && !tab().referenceDoc;
+    const int limit = std::max(0, lineTop(document().lines.size()) - area.h + 8);
+    tab().scrollY = std::clamp(tab().scrollY, 0, limit);
     if (revealCursor) {
-        const int cursorY = lineTop(activeRow);
-        tab().scrollY = std::clamp(tab().scrollY, std::max(0, cursorY + lineHeight(activeRow) - area.h), cursorY);
-        tab().scrollX = std::clamp(tab().scrollX, std::max(0, cursorX - area.w + 3), cursorX);
+        const auto active = layout(activeRow);
+        const auto visualRow = active.caretRow(offset, tab().caretAtWrapEnd);
+        const int cursorY = lineTop(activeRow) + active.top(visualRow);
+        tab().scrollY = std::clamp(tab().scrollY, std::max(0, cursorY + active.height(visualRow) - area.h), cursorY);
         revealCursor = false;
     }
+
     SDL_RenderSetClipRect(canvas.renderer, &area);
     auto row = hitRow(area.y);
-    int y = area.y + lineTop(row) - tab().scrollY;
-    for (; row < document().lines.size() && y < area.y + area.h; ++row) {
-        auto line = layout(row);
+    int top = area.y + lineTop(row) - tab().scrollY;
+    for (; row < document().lines.size() && top < area.y + area.h; ++row) {
+        const auto wrapped = layout(row);
         const auto start = document().lines[row];
-        const int height = lineHeight(row);
-        const int x = area.x - tab().scrollX;
-        const auto& item = document().listItems[row];
-        const int textY = mode == Mode::live && item && item->checkbox
-            ? y + std::max(0, (height - naturalLineHeight(line.size, 11)) / 2) : y;
-
-        for (const auto& span : line.spans) {
-            if (span.highlighted) {
-                canvas.fill({x + static_cast<int>(span.left), textY + 2,
-                             static_cast<int>(std::ceil(span.width)), line.size + 5}, ink.selection);
+        auto misspelled = checkSpelling ? spellingWords(row, wrapped.spellingExcluded) : TextRanges{};
+        if (!misspelled.empty()) {
+            auto& dictionary = spelling();
+            if (!dictionary.available(writingLanguage)) misspelled.clear();
+            else {
+                const auto source = document().line(row);
+                misspelled.erase(std::remove_if(misspelled.begin(), misspelled.end(), [&](const auto& range) {
+                    return dictionary.correct(source.substr(range.first, range.second - range.first), writingLanguage);
+                }), misspelled.end());
             }
         }
-        if (document().hasSelection() && document().selectionStart() <= start + line.source.size() &&
-            document().selectionEnd() > start) {
-            const auto begin = std::max(start, document().selectionStart()) - start;
-            const auto end = std::min(start + line.source.size(), document().selectionEnd()) - start;
-            const int a = static_cast<int>(std::floor(line.pixel(begin)));
-            const int b = static_cast<int>(std::ceil(line.pixel(end)));
-            const int newline = document().selectionEnd() > start + line.source.size() ? 8 : 0;
-            canvas.fill({x + a, y, std::max(2, b - a + newline), height}, ink.selection);
-        }
+        const auto activeVisual = row == activeRow ? wrapped.caretRow(offset, tab().caretAtWrapEnd)
+                                                     : wrapped.rows.size();
+        const auto first = wrapped.rowAt(area.y - top);
+        for (auto visual = first; visual < wrapped.rows.size(); ++visual) {
+            const int y = top + wrapped.top(visual);
+            if (y >= area.y + area.h) break;
+            auto& line = wrapped.rows[visual];
+            const int height = wrapped.height(visual);
+            const int x = area.x;
+            const int textY = y + (height - wrapped.rowHeight) / 2;
 
-        if (line.rule) canvas.fill({x, y + height / 2, area.w, 1}, ink.border);
-        if (line.quote) canvas.fill({x, y + 3, 2, height - 6}, ink.accent);
-        for (const auto& span : line.spans) {
-            if (span.left + span.width < tab().scrollX) continue;
-            if (span.left > tab().scrollX + area.w) break;
-            const auto shade = span.tone == Tone::text ? ink.text
-                             : span.tone == Tone::accent ? ink.accent : ink.muted;
-            line.canvas.text(span.visible(), x + span.left, textY, line.size, shade, span.style);
-        }
-        if (line.checkbox) {
-            const auto box = *line.checkbox;
-            const SDL_Rect rect{x + static_cast<int>(std::lround(box.x)), y + (height - box.size) / 2,
-                                box.size, box.size};
-            canvas.color(ink.accent);
-            SDL_RenderDrawRect(canvas.renderer, &rect);
-            if (box.checked) {
-                const int middleX = rect.x + rect.w / 2 - 1;
-                const int middleY = rect.y + rect.h * 2 / 3;
-                SDL_RenderDrawLine(canvas.renderer, rect.x + 3, rect.y + rect.h / 2, middleX, middleY);
-                SDL_RenderDrawLine(canvas.renderer, middleX, middleY, rect.x + rect.w - 3, rect.y + 3);
+            for (const auto& span : line.spans) {
+                if (span.highlighted) {
+                    canvas.fill({x + static_cast<int>(span.left), textY + 2,
+                                 static_cast<int>(std::ceil(span.width)), line.size + 5}, ink.selection);
+                }
             }
-        }        if (row == activeRow && !searchFocused && !settings && !document().hasSelection()) {
-            SDL_Rect caret{x + cursorX, textY + 1, 2, std::max(10, line.size + 3)};
-            canvas.fill(caret, ink.accent);
-            SDL_SetTextInputRect(&caret);
+            const auto begin = start + line.begin;
+            const auto end = start + line.end;
+            const bool last = visual + 1 == wrapped.rows.size();
+            if (document().hasSelection() && document().selectionStart() <= end &&
+                document().selectionEnd() > begin) {
+                const auto a = std::max(begin, document().selectionStart()) - start;
+                const auto b = std::min(end, document().selectionEnd()) - start;
+                const bool newline = last && document().selectionEnd() > end;
+                if (a < b || newline) {
+                    const int left = static_cast<int>(std::floor(line.pixel(a)));
+                    const int right = static_cast<int>(std::ceil(line.pixel(b)));
+                    canvas.fill({x + left, y, std::max(2, right - left + (newline ? 8 : 0)), height}, ink.selection);
+                }
+            }
+
+            if (line.rule) canvas.fill({x, y + height / 2, area.w, 1}, ink.border);
+            if (line.quote) canvas.fill({x, y + 3, 2, height - 6}, ink.accent);
+            for (const auto& span : line.spans) {
+                const auto shade = span.tone == Tone::text ? ink.text
+                                 : span.tone == Tone::accent ? ink.accent : ink.muted;
+                line.canvas.text(span.visible(), x + span.left, textY, line.size, shade, span.style);
+            }
+            if (!misspelled.empty()) {
+                const int underlineY = std::min(y + height - Canvas::spellingWaveHeight, textY + line.size + 4);
+                for (const auto& [first, last] : misspelled) {
+                    const auto from = std::max(first, line.begin);
+                    const auto to = std::min(last, line.end);
+                    if (from >= to) continue;
+                    const int left = x + static_cast<int>(std::floor(line.pixel(from)));
+                    const int right = x + static_cast<int>(std::ceil(line.pixel(to)));
+                    canvas.spellingWave(left, right, underlineY);
+                }
+            }
+            if (line.checkbox) {
+                const auto box = *line.checkbox;
+                const auto icon = box.checked ? PhosphorIcons::Icon::checkCircle : PhosphorIcons::Icon::circle;
+                canvas.icon(icon, x + static_cast<int>(std::lround(box.centerX)), y + height / 2, ink.accent, box.size);
+            }
+            if (visual == activeVisual && !searchFocused && !settings && !document().hasSelection()) {
+                const int cursorX = static_cast<int>(std::lround(line.pixel(offset)));
+                SDL_Rect caret{x + cursorX, textY + 1, 2, std::max(10, line.size + 3)};
+                canvas.fill(caret, ink.accent);
+                SDL_SetTextInputRect(&caret);
+            }
         }
-        y += height;
+        top += wrapped.height();
     }
     SDL_RenderSetClipRect(canvas.renderer, nullptr);
 }
@@ -5008,97 +5861,181 @@ void App::drawSearchContext(std::size_t match, int y, int width)
     }
     if (right < end && x + ellipsis <= edge) canvas.text("…", x, y, 14, ink.muted);
 }
+
+void App::drawEditorWidth(bool overPopup)
+{
+    const auto& ink = palette();
+    const auto row = settingsRow(editorWidthSetting);
+    const auto field = editorWidthField();
+    const auto button = editorWidthToggle();
+    const bool editing = editorWidthInput.has_value();
+    const bool invalid = editing && !parseEditorWidth(editorWidthInput->text);
+    if ((overPopup && hit(row)) || settingsFocus == editorWidthSetting) canvas.fill(row, ink.hover);
+    canvas.text("Editor width", row.x + 5, row.y + 12, 16, ink.text);
+
+    if (editing) {
+        const auto range = std::to_string(minEditorWidth) + "–" + std::to_string(maxEditorWidth);
+        canvas.text(range, field.x - 9 - canvas.width(range, 13), row.y + 14, 13, invalid ? ink.error : ink.muted);
+    }
+    canvas.fill(field, invalid ? ink.error : editing ? ink.indicator : ink.border);
+    canvas.fill({field.x + 1, field.y + 1, field.w - 2, field.h - 2}, ink.background);
+    const auto value = editing ? editorWidthInput->text : fullEditorWidth ? "Full width" : std::to_string(editorWidth);
+    const int textX = field.x + 8;
+    if (editing) {
+        auto layout = fieldLayout(canvas, *editorWidthInput);
+        if (editorWidthInput->hasSelection()) {
+            const int left = static_cast<int>(std::floor(layout.pixel(editorWidthInput->selectionStart())));
+            const int right = static_cast<int>(std::ceil(layout.pixel(editorWidthInput->selectionEnd())));
+            canvas.fill({textX + left, field.y + 5, right - left + 2, 20}, ink.selection);
+        } else {
+            const int x = textX + static_cast<int>(std::lround(layout.pixel(editorWidthInput->cursor)));
+            SDL_Rect caret{x, field.y + 6, 2, 18};
+            canvas.fill(caret, ink.indicator);
+            SDL_SetTextInputRect(&caret);
+        }
+    }
+    canvas.text(value, textX, field.y + 4, 16, ink.text);
+    if (editing || !fullEditorWidth) canvas.text("px", field.x + field.w - 22, field.y + 6, 13, ink.muted);
+
+    const SDL_Rect frame{button.x + 4, field.y, button.w - 8, field.h};
+    const bool hovered = overPopup && hit(button);
+    canvas.fill(frame, fullEditorWidth ? ink.indicator : ink.border);
+    canvas.fill({frame.x + 1, frame.y + 1, frame.w - 2, frame.h - 2},
+                fullEditorWidth ? ink.selection : hovered ? ink.hover : ink.background);
+    canvas.icon(PhosphorIcons::Icon::alignCenterHorizontalSimple, button.x + button.w / 2,
+                button.y + button.h / 2, fullEditorWidth ? ink.accent : ink.text);
+}
+
+
+void App::drawColorSetting(std::size_t index, bool overPopup)
+{
+    const auto& ink = palette();
+    constexpr std::array colorLabels{"Background", "Text", "Highlight"};
+    const auto row = settingsRow(colorSettings + index);
+    const auto field = hexField(index);
+    const auto target = swatch(index);
+    const SDL_Rect sample{target.x + 7, target.y + 8, target.w - 14, target.h - 16};
+    const bool editing = colorInput == colorRoles[index];
+    const auto draft = editing ? parseHexColor(colorDraft) : std::nullopt;
+    const auto seed = draft.value_or(themeColors()[colorRoles[index]]);
+    if ((overPopup && hit(row)) || settingsFocus == static_cast<SettingsRow>(colorSettings + index)) canvas.fill(row, ink.hover);
+    canvas.text(colorLabels[index], row.x + 5, row.y + 12, 16, ink.text);
+
+    canvas.fill(field, editing ? ink.indicator : ink.border);
+    canvas.fill({field.x + 1, field.y + 1, field.w - 2, field.h - 2}, ink.background);
+    const auto value = editing ? colorDraft : colorHex(seed);
+    const auto length = static_cast<int>(std::ceil(canvas.width(value, 15)));
+    if (editing && colorSelected) canvas.fill({field.x + 7, field.y + 6, length + 2, 19}, ink.selection);
+    canvas.text(value, field.x + 7, field.y + 4, 15, editing && !draft ? ink.muted : ink.text);
+    if (editing && !colorSelected) {
+        SDL_Rect caret{field.x + 8 + length, field.y + 6, 2, 18};
+        canvas.fill(caret, ink.indicator);
+        SDL_SetTextInputRect(&caret);
+    }
+
+    canvas.fill(sample, overPopup && hit(target) ? ink.indicator : ink.border);
+    canvas.fill({sample.x + 2, sample.y + 2, sample.w - 4, sample.h - 4}, seed);
+}
+
+
 void App::drawSettings()
 {
     const auto& ink = palette();
     const auto popup = settingsRect();
+    const auto& page = settingsLayout();
     canvas.fill({popup.x - 1, popup.y - 1, popup.w + 2, popup.h + 2}, ink.border);
     canvas.fill(popup, ink.panel);
-    const SDL_Rect body{popup.x, popup.y + touchTarget + 1, popup.w, popup.h - touchTarget - 1};
+    const SDL_Rect body{popup.x, popup.y + settingsRowTop, popup.w, popup.h - settingsRowTop - 4};
     SDL_RenderSetClipRect(canvas.renderer, &body);
-    const bool overPopup = !settingsDropdown && hit(body);
 
-    constexpr std::array colorLabels{"Background", "Text", "Highlight"};
-    for (std::size_t i = 0; i < colorRoles.size(); ++i) {
-        const auto row = settingsRow(colorSettings + i);
-        const auto field = hexField(i);
-        const auto target = swatch(i);
-        const SDL_Rect sample{target.x + 7, target.y + 8, target.w - 14, target.h - 16};
-        const bool editing = colorInput == colorRoles[i];
-        const auto draft = editing ? parseHexColor(colorDraft) : std::nullopt;
-        const auto seed = draft.value_or(themeColors()[colorRoles[i]]);
-        if (overPopup && hit(row)) canvas.fill(row, ink.hover);
-        canvas.text(colorLabels[i], row.x + 5, row.y + 12, 16, ink.text);
-
-        canvas.fill(field, editing ? ink.indicator : ink.border);
-        canvas.fill({field.x + 1, field.y + 1, field.w - 2, field.h - 2}, ink.background);
-        const auto value = editing ? colorDraft : colorHex(seed);
-        const auto length = static_cast<int>(std::ceil(canvas.width(value, 15)));
-        if (editing && colorSelected) canvas.fill({field.x + 7, field.y + 6, length + 2, 19}, ink.selection);
-        canvas.text(value, field.x + 7, field.y + 4, 15, editing && !draft ? ink.muted : ink.text);
-        if (editing && !colorSelected) {
-            SDL_Rect caret{field.x + 8 + length, field.y + 6, 2, 18};
-            canvas.fill(caret, ink.indicator);
-            SDL_SetTextInputRect(&caret);
+    if (settingsDropdown) {
+        const auto menu = dropdownMenu();
+        const auto options = dropdownLabels(*settingsDropdown);
+        const int selected = dropdownSelection(*settingsDropdown);
+        SDL_RenderSetClipRect(canvas.renderer, &menu);
+        for (int i = dropdownScroll / touchTarget; i < options.count; ++i) {
+            const SDL_Rect row{menu.x, menu.y + i * touchTarget - dropdownScroll, menu.w, touchTarget};
+            if (row.y >= menu.y + menu.h) break;
+            const bool checked = i == selected;
+            const bool focused = dropdownFocus == i;
+            canvas.fill(row, checked || focused ? ink.selection : hit(menu) && hit(row) ? ink.hover : ink.background);
+            canvas.text(options[i], row.x + 12, row.y + 13, 16, ink.text,
+                        checked ? TTF_STYLE_BOLD : TTF_STYLE_NORMAL);
+            if (checked) {
+                const int x = row.x + row.w - 23;
+                const int y = row.y + row.h / 2;
+                const SDL_Point check[]{{x - 5, y}, {x - 1, y + 4}, {x + 6, y - 4}};
+                const SDL_Point stroke[]{{x - 5, y + 1}, {x - 1, y + 5}, {x + 6, y - 3}};
+                canvas.color(ink.text);
+                SDL_RenderDrawLines(canvas.renderer, check, SDL_arraysize(check));
+                SDL_RenderDrawLines(canvas.renderer, stroke, SDL_arraysize(stroke));
+            }
         }
+    } else {
+        const bool overPopup = !colorPicker && hit(body);
+        for (auto index = static_cast<std::size_t>(page.first); index < page.end; ++index) {
+            const auto row = static_cast<SettingsRow>(index);
+            const auto rect = settingsRow(index);
+            if (row == editorWidthSetting) {
+                drawEditorWidth(overPopup);
+                continue;
+            }
+            if (row >= colorSettings && row < resetColorsSetting) {
+                drawColorSetting(index - colorSettings, overPopup);
+                continue;
+            }
 
-        canvas.fill(sample, overPopup && hit(target) ? ink.indicator : ink.border);
-        canvas.fill({sample.x + 2, sample.y + 2, sample.w - 4, sample.h - 4}, seed);
-    }
+            const auto label = settingsLabel(row);
+            const bool hovered = overPopup && hit(rect);
+            const bool focused = settingsFocus == row;
+            if (row == themeSetting || row == fontSetting || row == autosaveSetting) {
+                const SDL_Rect field{rect.x, rect.y + 3, rect.w, rect.h - 6};
+                canvas.fill(field, hovered || focused ? ink.indicator : ink.muted);
+                canvas.fill({field.x + 1, field.y + 1, field.w - 2, field.h - 2},
+                            hovered || focused ? ink.hover : ink.background);
+                const int selected = dropdownSelection(row);
+                const auto* value = selected < 0 ? "Custom font" : dropdownLabels(row)[selected];
+                canvas.text(label, field.x + 10, rect.y + 12, 16, ink.text);
+                canvas.text(value, field.x + field.w - 39 - canvas.width(value, 15), rect.y + 12, 15, ink.text);
+                canvas.icon(PhosphorIcons::Icon::down, field.x + field.w - 18, rect.y + rect.h / 2, ink.muted);
+                continue;
+            }
 
-    const std::array labels{
-        focusMode ? "Exit focus mode" : "Enter focus mode",
-        isFullscreen() ? "Exit fullscreen" : "Enter fullscreen",
-        "Temporary recovery after 5 minutes",
-        showCounts ? "Words and characters: Shown" : "Words and characters: Hidden",
-        showHistory ? "Files: All files" : "Files: Open files only"
-    };
-    for (std::size_t i = 0; i < labels.size(); ++i) {
-        const auto row = settingsRow(i);
-        if (i != temporarySetting && overPopup && hit(row)) canvas.fill(row, ink.hover);
-        canvas.text(labels[i], row.x + 5, row.y + 12, 16, i == temporarySetting ? ink.muted : ink.text);
-        if (i == focusSetting || i == fullscreenSetting) {
-            const auto* key = i == focusSetting ? "F10" : "F11";
-            canvas.text(key, row.x + row.w - canvas.width(key, 14) - 6, row.y + 13, 14, ink.muted);
-        }
-    }
-    const auto reset = settingsRow(resetColorsSetting);
-    if (overPopup && hit(reset)) canvas.fill(reset, ink.hover);
-    canvas.text("Reset colors", reset.x + 5, reset.y + 12, 16, ink.accent);
-    const auto dialogRow = settingsRow(fileDialogSetting);
 #ifdef _WIN32
-    if (overPopup && hit(dialogRow)) canvas.fill(dialogRow, ink.hover);
-    const auto* dialogLabel = systemFileDialogs ? "File dialogs: System default" : "File dialogs: OniMD";
+            const bool informational = row == temporarySetting;
 #else
-    const auto* dialogLabel = "File dialogs: OniMD";
+            const bool informational = row == temporarySetting || row == fileDialogSetting;
 #endif
-    canvas.text(dialogLabel, dialogRow.x + 5, dialogRow.y + 12, 16, ink.text);
-    constexpr std::array referenceButtons{
-        std::pair{shortcutsSetting, "Shortcuts"}, std::pair{creditsSetting, "Credits"}
-    };
-    for (const auto& [index, label] : referenceButtons) {
-        const auto row = settingsRow(index);
-        if (overPopup && hit(row)) canvas.fill(row, ink.hover);
-        canvas.text(label, row.x + 5, row.y + 12, 16, ink.text);
-        canvas.icon(PhosphorIcons::Icon::arrowRight, row.x + row.w - 18, row.y + row.h / 2, ink.muted);
-    }
-    for (const auto row : {autosaveSetting, fontSetting, themeSetting}) {
-        const auto trigger = settingsRow(row);
-        const SDL_Rect field{trigger.x, trigger.y + 3, trigger.w, trigger.h - 6};
-        const bool open = settingsDropdown == row;
-        const bool hovered = overPopup && hit(trigger);
-        canvas.fill(field, open || hovered ? ink.indicator : ink.muted);
-        canvas.fill({field.x + 1, field.y + 1, field.w - 2, field.h - 2},
-                    open ? ink.selection : hovered ? ink.hover : ink.background);
-        const auto* label = row == themeSetting ? "Theme" : row == fontSetting ? "Editor font" : "Autosave interval";
-        const int selected = dropdownSelection(row);
-        const auto* value = selected < 0 ? "Custom font" : dropdownLabels(row)[selected];
-        canvas.text(label, field.x + 10, trigger.y + 12, 16, ink.text);
-        canvas.text(value, field.x + field.w - 39 - canvas.width(value, 15), trigger.y + 12, 15, ink.text);
-        canvas.icon(open ? PhosphorIcons::Icon::arrowUp : PhosphorIcons::Icon::down,
-                    field.x + field.w - 18, trigger.y + trigger.h / 2, ink.muted);
+            if (!informational && (focused || hovered)) canvas.fill(rect, ink.hover);
+            const auto shade = informational ? ink.muted : row == resetColorsSetting ? ink.accent : ink.text;
+            canvas.text(label, rect.x + 5, rect.y + 12, 16, shade);
+            if (row == focusSetting || row == fullscreenSetting) {
+                const auto* key = row == focusSetting ? "F10" : "F11";
+                canvas.text(key, rect.x + rect.w - canvas.width(key, 14) - 6, rect.y + 13, 14, ink.muted);
+            } else if (settingsPage == SettingsPage::root || row == shortcutsSetting ||
+                       row == creditsSetting) {
+                canvas.icon(PhosphorIcons::Icon::arrowRight, rect.x + rect.w - 18, rect.y + rect.h / 2, ink.muted);
+            }
+        }
     }
     SDL_RenderSetClipRect(canvas.renderer, nullptr);
+
+    canvas.fill({popup.x + 1, popup.y + 1, popup.w - 2, touchTarget}, ink.panel);
+    const bool canGoBack = settingsDropdown || (settingsPage != SettingsPage::root && settingsPage != SettingsPage::onigiri);
+    if (canGoBack) {
+        const auto back = settingsBackRect();
+        if (hit(back)) canvas.fill(back, ink.hover);
+        canvas.icon(PhosphorIcons::Icon::arrowLeft, back.x + back.w / 2, back.y + back.h / 2, ink.accent);
+    }
+    const auto title = settingsDropdown ? settingsLabel(*settingsDropdown) : page.title;
+    canvas.text(title, popup.x + (canGoBack ? touchTarget + 12 : 16), popup.y + 12, 17, ink.text, TTF_STYLE_BOLD);
+    drawPopupClose(popup);
+    if (const int limit = settingsScrollLimit(); limit > 0) {
+        const int track = popup.h - settingsRowTop - 8;
+        const int thumb = track * track / (track + limit);
+        const int y = popup.y + settingsRowTop + activeSettingsScroll() * (track - thumb) / limit;
+        canvas.fill({popup.x + popup.w - 6, y, 3, thumb}, ink.muted);
+    }
 
     if (colorPicker) {
         const auto first = pickerCell(0);
@@ -5113,49 +6050,9 @@ void App::drawSettings()
                         i == colorChoice || hit(cell) ? ink.indicator : ink.border);
             canvas.fill({cell.x + 6, cell.y + 6, cell.w - 12, cell.h - 12}, *parseHexColor(pickerColors[i]));
         }
-        return;
-    }
-    if (settingsDropdown) {
-        const auto menu = dropdownMenu();
-        const auto options = dropdownLabels(*settingsDropdown);
-        const int count = options.count;
-        const int cell = menu.h / count;
-        const int selected = dropdownSelection(*settingsDropdown);
-        SDL_BlendMode blendMode{};
-        SDL_GetRenderDrawBlendMode(canvas.renderer, &blendMode);
-        SDL_SetRenderDrawBlendMode(canvas.renderer, SDL_BLENDMODE_BLEND);
-        canvas.fill({menu.x + 2, menu.y + 3, menu.w + 4, menu.h + 4}, {0, 0, 0, 90});
-        SDL_SetRenderDrawBlendMode(canvas.renderer, blendMode);
-        canvas.fill({menu.x - 1, menu.y - 1, menu.w + 2, menu.h + 2}, ink.muted);
-        for (int i = 0; i < count; ++i) {
-            const SDL_Rect row{menu.x, menu.y + i * cell, menu.w, cell};
-            const bool checked = i == selected;
-            const bool highlighted = dropdownFocus.value_or(std::max(0, selected)) == i;
-            canvas.fill(row, highlighted ? ink.selection : hit(row) ? ink.hover : ink.background);
-            canvas.text(options[i], row.x + 12, row.y + (cell - 24) / 2, 16, ink.text,
-                        checked ? TTF_STYLE_BOLD : TTF_STYLE_NORMAL);
-            if (checked) {
-                const int x = row.x + row.w - 23;
-                const int y = row.y + row.h / 2;
-                const SDL_Point check[]{{x - 5, y}, {x - 1, y + 4}, {x + 6, y - 4}};
-                const SDL_Point stroke[]{{x - 5, y + 1}, {x - 1, y + 5}, {x + 6, y - 3}};
-                canvas.color(ink.text);
-                SDL_RenderDrawLines(canvas.renderer, check, SDL_arraysize(check));
-                SDL_RenderDrawLines(canvas.renderer, stroke, SDL_arraysize(stroke));
-            }
-        }
-    }
-    SDL_RenderSetClipRect(canvas.renderer, nullptr);
-    canvas.fill({popup.x + 1, popup.y + 1, popup.w - 2, touchTarget}, ink.panel);
-    canvas.text("Settings", popup.x + 16, popup.y + 12, 17, ink.text, TTF_STYLE_BOLD);
-    drawPopupClose(popup);
-    if (const int limit = settingsScrollLimit(); limit > 0) {
-        const int track = popup.h - 8;
-        const int thumb = track * popup.h / settingsContentHeight;
-        const int y = popup.y + 4 + settingsScroll * (track - thumb) / limit;
-        canvas.fill({popup.x + popup.w - 6, y, 3, thumb}, ink.muted);
     }
 }
+
 constexpr int removedDraftRowHeight = 38;
 constexpr int removedDraftHeaderHeight = 52;
 constexpr int removedDraftFooterHeight = 60;
@@ -5284,6 +6181,7 @@ void App::draw(bool present)
             break;
         }
     }
+    if (!settings && writingVisible()) drawWritingTooltip();
     if (!removedDrafts.empty()) drawRemovedDraftReport();
     if (present) SDL_RenderPresent(canvas.renderer);
 }
@@ -5349,10 +6247,14 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                                         : SDL_WaitEventTimeout(&event, waitTimeout(Clock::now())) != 0;
         if (hasEvent) {
             do {
+                if (isCloseRequest(event)) {
+                    running = !closeAll(true);
+                    continue;
+                }
                 switch (event.type) {
-                case SDL_QUIT: running = !commitRename() || !closeAll(true); break;
                 case SDL_WINDOWEVENT:
                     if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                        wheelZoomRemainder = 0;
                         stopDragging();
                         touch.reset();
                         writing.highlighted.reset();
@@ -5375,8 +6277,11 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                     if (dragging) dragSelection();
                     if (textCursor) {
                         const bool overSearch = sidebarVisible() && panel == Panel::search && hit(searchField());
-                        const bool overTask = taskCursor && !settings && !dragging && taskAtPointer().has_value();
-                        SDL_SetCursor(overTask ? taskCursor.get() :
+                        const auto modifiers = SDL_GetModState();
+                        const bool webLinks = tab().referenceDoc || (modifiers & (KMOD_CTRL | KMOD_GUI));
+                        const bool overAction = taskCursor && !settings && !dragging &&
+                            (taskAtPointer().has_value() || (webLinks && !(modifiers & KMOD_SHIFT) && linkAtPointer(true)));
+                        SDL_SetCursor(overAction ? taskCursor.get() :
                             (hit(editorArea()) || overSearch ? textCursor.get() : SDL_GetDefaultCursor()));
                     }
                     break;
@@ -5398,27 +6303,15 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                         stopDragging();
                     }
                     break;
-                case SDL_MOUSEWHEEL:
-                    if (touch || event.wheel.which == SDL_TOUCH_MOUSEID) break;
-                    scroll(event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y);
-                    break;
+                case SDL_MOUSEWHEEL: mouseWheel(event.wheel); break;
                 case SDL_CONTROLLERDEVICEADDED:
                 case SDL_CONTROLLERDEVICEREMOVED:
                     handleGamepadDevice(event);
                     break;
                 case SDL_CONTROLLERBUTTONDOWN:
                     if (inlineRename) shortcut(dialogKey(event));
-                    else if (settings && colorPicker) {
-                        SDL_Keysym key{};
-                        switch (event.cbutton.button) {
-                        case SDL_CONTROLLER_BUTTON_DPAD_UP: key.sym = SDLK_UP; break;
-                        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: key.sym = SDLK_DOWN; break;
-                        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: key.sym = SDLK_LEFT; break;
-                        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: key.sym = SDLK_RIGHT; break;
-                        case SDL_CONTROLLER_BUTTON_A: key.sym = SDLK_RETURN; break;
-                        case SDL_CONTROLLER_BUTTON_B: key.sym = SDLK_ESCAPE; break;
-                        default: break;
-                        }
+                    else if (settings) {
+                        const auto key = dialogKey(event);
                         if (key.sym) settingsKey(key);
                     }
                     break;
@@ -5429,6 +6322,7 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                     }
                     break;
                 case SDL_KEYUP:
+                    if (!(event.key.keysym.mod & (KMOD_CTRL | KMOD_GUI))) wheelZoomRemainder = 0;
                     if ((event.key.keysym.sym == SDLK_LSHIFT || event.key.keysym.sym == SDLK_RSHIFT) &&
                         !(event.key.keysym.mod & KMOD_SHIFT) && writing.highlighted && writingVisible() &&
                         !settings && !searchFocused) {
@@ -5441,8 +6335,10 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                     if (inlineRename) {
                         inlineRename->field.replace(singleLine(event.text.text), Document::EditGroup::typing);
                         inlineRename->edited = Clock::now();
-                    } else if (settings) { if (!colorPicker) inputColor(event.text.text); }
-                    else if (searchFocused) addToQuery(event.text.text);
+                    } else if (settings) {
+                        if (editorWidthInput) inputEditorWidth(event.text.text);
+                        else if (!colorPicker) inputColor(event.text.text);
+                    } else if (searchFocused) addToQuery(event.text.text);
                     else insertText(event.text.text, Document::EditGroup::typing);
                     break;
                 case SDL_DROPFILE: {

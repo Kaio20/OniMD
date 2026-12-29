@@ -243,7 +243,12 @@ void Document::indexLines()
         const char sign = first <= 3 ? value[first] : '\0';
         const auto after = sign == '`' || sign == '~' ? value.find_first_not_of(sign, first) : first;
         const auto length = first <= 3 ? std::min(after, value.size()) - first : 0;
-        const bool opens = !inComment && !fence && length >= 3;
+        const bool pendingStrike = sign == '~' && length == 2 * markdownMarkerLength &&
+            std::any_of(markdownPairs.begin(), markdownPairs.end(), [&](const MarkdownPair& pair) {
+                return pair.marker == sign && pair.open == lines[row] + first &&
+                       pair.close == pair.open + markdownMarkerLength;
+            });
+        const bool opens = !inComment && !fence && length >= 3 && !pendingStrike;
         const bool closes = fence && sign == fence && length >= fenceLength &&
             (after == std::string_view::npos || value.find_first_not_of(" \t", after) == std::string_view::npos);
         const bool code = fence || opens;
@@ -305,9 +310,16 @@ void Document::erase(Position begin, Position end, EditGroup group)
     replaceRange(begin, end, {}, {}, false, group);
 }
 
+void Document::insertMarkdownPair(Position at, char marker, Position typed)
+{
+    const auto close = at + typed;
+    replaceRange(at, at, std::string(typed + markdownMarkerLength, marker), typed, false, EditGroup::typing,
+                 MarkdownPair{close - markdownMarkerLength, close, marker});
+}
+
 void Document::replaceRange(Position begin, Position end, std::string_view value,
                             std::optional<Position> offsetAfter, bool keepSelection,
-                            EditGroup group)
+                            EditGroup group, std::optional<MarkdownPair> newPair)
 {
     auto inserted = normalizeText(value);
     const auto removed = std::string_view(text).substr(begin, end - begin);
@@ -323,7 +335,20 @@ void Document::replaceRange(Position begin, Position end, std::string_view value
     };
     const auto nextCursor = preserved(cursor);
     const auto nextAnchor = preserved(anchor);
-    Change change{begin, std::string(removed), std::move(inserted), cursor, anchor, nextCursor, nextAnchor};
+    Change change{begin, std::string(removed), std::move(inserted), cursor, anchor, nextCursor, nextAnchor,
+                  markdownPairs, {}};
+    const auto adjustMarker = [&](Position& marker) {
+        if (end <= marker) {
+            marker = begin + change.inserted.size() + (marker - end);
+            return true;
+        }
+        return begin >= marker + markdownMarkerLength;
+    };
+    markdownPairs.erase(std::remove_if(markdownPairs.begin(), markdownPairs.end(), [&](MarkdownPair& pair) {
+        return !adjustMarker(pair.open) || !adjustMarker(pair.close);
+    }), markdownPairs.end());
+    if (newPair) markdownPairs.push_back(*newPair);
+    change.pairsAfter = markdownPairs;
     text.replace(change.at, change.removed.size(), change.inserted);
     cursor = change.cursorAfter;
     anchor = change.anchorAfter;
@@ -350,6 +375,7 @@ void Document::replaceRange(Position begin, Position end, std::string_view value
             if (merged) {
                 previous.cursorAfter = change.cursorAfter;
                 previous.anchorAfter = change.anchorAfter;
+                previous.pairsAfter = std::move(change.pairsAfter);
             }
         }
     }
@@ -360,6 +386,20 @@ void Document::replaceRange(Position begin, Position end, std::string_view value
     lastGroup = group;
     lastGroupedEdit = now;
     redoHistory.clear();
+}
+
+std::optional<std::pair<Document::Position, Document::Position>> Document::markdownPairDeletion(
+    Position caret, bool backwards) const
+{
+    for (const auto& pair : markdownPairs) {
+        const auto end = pair.close + markdownMarkerLength;
+        const bool empty = pair.open + markdownMarkerLength == pair.close;
+        if (empty && caret == (backwards ? pair.close : pair.open)) return std::pair{pair.open, end};
+        if (backwards ? caret > pair.close && caret <= end : caret >= pair.close && caret < end) {
+            return std::pair{pair.close, end};
+        }
+    }
+    return {};
 }
 
 void Document::finishEditGroup()
@@ -375,6 +415,7 @@ void Document::undo()
     }
     auto change = std::move(undoHistory.back());
     undoHistory.pop_back();
+    markdownPairs = change.pairsBefore;
     text.replace(change.at, change.inserted.size(), change.removed);
     cursor = change.cursorBefore;
     anchor = change.anchorBefore;
@@ -390,6 +431,7 @@ void Document::redo()
     }
     auto change = std::move(redoHistory.back());
     redoHistory.pop_back();
+    markdownPairs = change.pairsAfter;
     text.replace(change.at, change.removed.size(), change.inserted);
     cursor = change.cursorAfter;
     anchor = change.anchorAfter;
@@ -404,6 +446,7 @@ void Document::reset(std::string value, std::filesystem::path file)
     move(0);
     undoHistory.clear();
     redoHistory.clear();
+    markdownPairs.clear();
     indexLines();
 }
 

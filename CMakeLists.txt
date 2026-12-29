@@ -4,14 +4,48 @@ project(OniMD LANGUAGES CXX)
 find_package(SDL2 CONFIG REQUIRED)
 find_package(SDL2_ttf CONFIG REQUIRED)
 
-add_executable(OniMD src/main.cpp src/document.cpp src/markdown_list.cpp src/theme.cpp src/writing_dictionary.cpp)
+# Build the pinned upstream Hunspell sources offline.
+set(hunspell_source "${CMAKE_CURRENT_BINARY_DIR}/hunspell-1.7.3/src/hunspell")
+if(NOT EXISTS "${hunspell_source}/hunspell.hxx")
+    file(ARCHIVE_EXTRACT INPUT "${CMAKE_CURRENT_SOURCE_DIR}/vendor/hunspell-v1.7.3.tar.gz"
+        DESTINATION "${CMAKE_CURRENT_BINARY_DIR}" PATTERNS "hunspell-1.7.3/src/hunspell/*")
+endif()
+
+set(hunspell_csutil "${hunspell_source}/csutil.cxx")
+if(MINGW)
+    # Upstream's wide-path branch is MSVC-only. Preserve UTF-8 paths with LLVM-MinGW.
+    file(READ "${hunspell_csutil}" hunspell_csutil_text)
+    string(REPLACE "#include <windows.h>" "#include <windows.h>\n#include <filesystem>"
+        hunspell_csutil_text "${hunspell_csutil_text}")
+    string(REPLACE "  stream.open(path, mode);" "  stream.open(std::filesystem::u8path(path), mode);"
+        hunspell_csutil_text "${hunspell_csutil_text}")
+    set(hunspell_csutil "${CMAKE_CURRENT_BINARY_DIR}/onimd_hunspell_csutil.cxx")
+    file(CONFIGURE OUTPUT "${hunspell_csutil}" CONTENT "${hunspell_csutil_text}" @ONLY)
+endif()
+add_library(onimd_hunspell STATIC
+    "${hunspell_source}/affentry.cxx"
+    "${hunspell_source}/affixmgr.cxx"
+    "${hunspell_csutil}"
+    "${hunspell_source}/filemgr.cxx"
+    "${hunspell_source}/hashmgr.cxx"
+    "${hunspell_source}/hunspell.cxx"
+    "${hunspell_source}/hunzip.cxx"
+    "${hunspell_source}/phonet.cxx"
+    "${hunspell_source}/replist.cxx"
+    "${hunspell_source}/suggestmgr.cxx"
+)
+target_include_directories(onimd_hunspell PUBLIC "${hunspell_source}")
+target_compile_definitions(onimd_hunspell PUBLIC HUNSPELL_STATIC)
+target_compile_features(onimd_hunspell PRIVATE cxx_std_17)
+
+add_executable(OniMD src/main.cpp src/document.cpp src/markdown_list.cpp src/theme.cpp src/writing_dictionary.cpp src/spelling_dictionary.cpp)
 set_target_properties(OniMD PROPERTIES
     CXX_STANDARD 17
     CXX_STANDARD_REQUIRED YES
     CXX_EXTENSIONS NO
 )
 target_compile_definitions(OniMD PRIVATE SDL_MAIN_HANDLED)
-target_link_libraries(OniMD PRIVATE SDL2::SDL2 SDL2_ttf::SDL2_ttf)
+target_link_libraries(OniMD PRIVATE SDL2::SDL2 SDL2_ttf::SDL2_ttf onimd_hunspell)
 
 # Embed the window icon so launching the executable works from any directory.
 set(window_icon "${CMAKE_CURRENT_SOURCE_DIR}/assets/onimd-window.bmp")

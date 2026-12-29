@@ -18,6 +18,13 @@ struct Document {
         Position characters = 0;
         Position words = 0;
     };
+    struct MarkdownPair {
+        Position open;
+        Position close;
+        char marker;
+    };
+    static constexpr Position markdownMarkerLength = 2;
+
     struct Change {
         Position at;
         std::string removed;
@@ -26,6 +33,8 @@ struct Document {
         Position anchorBefore;
         Position cursorAfter;
         Position anchorAfter;
+        std::vector<MarkdownPair> pairsBefore;
+        std::vector<MarkdownPair> pairsAfter;
     };
 
     std::string text;
@@ -39,6 +48,7 @@ struct Document {
     Position anchor = 0;
     std::vector<Change> undoHistory;
     std::vector<Change> redoHistory;
+    std::vector<MarkdownPair> markdownPairs;
 
     Position selectionStart() const { return std::min(cursor, anchor); }
     Position selectionEnd() const { return std::max(cursor, anchor); }
@@ -59,6 +69,8 @@ struct Document {
                    Position offsetAfter, bool keepSelection = false,
                    EditGroup group = EditGroup::separate);
     void erase(Position begin, Position end, EditGroup group = EditGroup::separate);
+    void insertMarkdownPair(Position at, char marker, Position typed);
+    std::optional<std::pair<Position, Position>> markdownPairDeletion(Position caret, bool backwards) const;
     void finishEditGroup();
     void undo();
     void redo();
@@ -71,7 +83,7 @@ private:
     void indexLines();
     void replaceRange(Position begin, Position end, std::string_view value,
                       std::optional<Position> offsetAfter = {}, bool keepSelection = false,
-                      EditGroup group = EditGroup::separate);
+                      EditGroup group = EditGroup::separate, std::optional<MarkdownPair> newPair = {});
 };
 
 bool isHorizontalRule(std::string_view line);

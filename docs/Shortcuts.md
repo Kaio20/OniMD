@@ -15,6 +15,8 @@ On macOS, use Command in place of Ctrl for the shortcuts below.
 - **F10** toggles Focus mode.
 - **F11** toggles Fullscreen.
 - **Ctrl+Q** shows or hides the sidebar.
+- **Ctrl+mouse wheel** adjusts the document text size from 60% to 160%.
+- **Ctrl+left click** opens web links in the default browser in Edit and Live.
 - **Esc** dismisses a dialog, closes Find, or leaves Focus mode.
   In the editor, Esc opens the app’s close flow.
 
@@ -33,10 +35,13 @@ On macOS, use Command in place of Ctrl for the shortcuts below.
 - **Backspace / Delete** removes text backward / forward.
 - **Ctrl+Backspace / Ctrl+Delete** removes a word backward / forward.
 - **() [] {} "" '' and a backtick** close themselves with the cursor between the pair. Typing the closing character again steps over it. **Backspace** removes both halves of a pair you have not filled in.
+- Typing `**`, `==`, or `~~` adds its closing marker. **Delete** removes the generated closing marker when the caret is just before it.
 - **Enter** continues a list. **Shift+Enter** inserts a plain line break.
 - **Tab / Shift+Tab** indents / outdents a list item.
 
 ## Writing suggestions
+
+Completion is shown above the writing tools. Choose Spelling to see corrections and red wavy underlines.
 
 - **Tab** accepts the completion while Writing suggestions is open.
 - **Shift+Tab** highlights the next synonym or translation. Release **Shift** to replace the word.

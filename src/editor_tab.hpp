@@ -36,7 +36,7 @@ struct EditorTab {
     SaveClock::time_point retryRecoveryAt{};
     bool autosave = false;
     bool saveFailed = false;
-    int scrollX = 0;
+    bool caretAtWrapEnd = false;
     int scrollY = 0;
     std::optional<float> desiredColumn;
 
