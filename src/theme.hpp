@@ -19,7 +19,7 @@ struct ThemeColors {
 
 struct Palette {
     SDL_Color background, top, panel, border, hover, active, text, muted, accent, selection, error;
-    SDL_Color openTab, indicator;
+    SDL_Color openTab, indicator, heading;
 };
 
 ThemeColors defaultColors(bool light);

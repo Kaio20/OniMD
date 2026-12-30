@@ -409,6 +409,76 @@ void Document::insertMarkdownPair(Position at, char marker, Position typed)
                  MarkdownPair{close - markdownMarkerLength, close, marker});
 }
 
+bool Document::wrapSelectionWithMarkdown(std::string_view input)
+{
+    if (input.empty() || input.find_first_not_of(input.front()) != std::string_view::npos) return false;
+    const auto marker = input.front();
+    Position minimum = 1;
+    Position maximum;
+    switch (marker) {
+        case '*':
+        case '_': maximum = 3; break;
+        case '`':
+        case '[': maximum = 2; break;
+        case '=':
+        case '~':
+        case '%': minimum = maximum = 2; break;
+        default: return false;
+    }
+    if (input.size() > maximum) return false;
+
+    auto begin = selectionStart();
+    auto end = selectionEnd();
+    auto body = selected();
+    auto typed = input.size();
+    if (!hasSelection()) {
+        if (lastGroup != EditGroup::markdownWrap || undoHistory.empty() || marker != markdownWrapMarker ||
+            std::chrono::steady_clock::now() - lastGroupedEdit > std::chrono::milliseconds(750)) return false;
+        const auto& previous = undoHistory.back();
+        if (cursor != previous.cursorAfter || anchor != previous.anchorAfter ||
+            markdownWrapTyped + typed > maximum) return false;
+        typed += markdownWrapTyped;
+        begin = previous.at;
+        end = begin + previous.inserted.size();
+        body = previous.removed;
+    }
+
+    // The first '=' already creates '=='. Consume the second key without editing again.
+    const auto width = std::max(minimum, typed);
+    const char closer = marker == '[' ? ']' : marker;
+    std::string replacement;
+    if (marker == '[' || marker == '%') {
+        replacement.assign(width, marker);
+        replacement += body;
+        replacement.append(width, closer);
+    } else {
+        for (Position start = 0; start < body.size();) {
+            const auto newline = body.find('\n', start);
+            const auto line = body.substr(start, newline == std::string_view::npos ? newline : newline - start);
+            const auto first = line.find_first_not_of(" \t");
+            if (first == std::string_view::npos) replacement += line;
+            else {
+                const auto last = line.find_last_not_of(" \t") + 1;
+                replacement += line.substr(0, first);
+                replacement.append(width, marker);
+                replacement += line.substr(first, last - first);
+                replacement.append(width, closer);
+                replacement += line.substr(last);
+            }
+            if (newline == std::string_view::npos) break;
+            replacement += '\n';
+            start = newline + 1;
+        }
+    }
+    const auto revision = lineChange().revision;
+    replaceRange(begin, end, replacement, {}, false, EditGroup::markdownWrap);
+    if (lastGroup == EditGroup::markdownWrap && (revision != lineChange().revision || !hasSelection())) {
+        markdownWrapTyped = typed;
+        markdownWrapMarker = marker;
+    }
+    return true;
+}
+
 void Document::replaceRange(Position begin, Position end, std::string_view value,
                             std::optional<Position> offsetAfter, bool keepSelection,
                             EditGroup group, std::optional<MarkdownPair> newPair)
@@ -447,11 +517,15 @@ void Document::replaceRange(Position begin, Position end, std::string_view value
     const auto now = std::chrono::steady_clock::now();
     bool merged = false;
     if (group != EditGroup::separate && group == lastGroup && !undoHistory.empty() &&
-        now - lastGroupedEdit <= std::chrono::milliseconds(750)) {
+        (group == EditGroup::markdownWrap || now - lastGroupedEdit <= std::chrono::milliseconds(750))) {
         auto& previous = undoHistory.back();
         if (previous.cursorAfter == change.cursorBefore && previous.anchorAfter == change.anchorBefore &&
-            previous.removed.size() + previous.inserted.size() + change.removed.size() + change.inserted.size() <= 4096) {
-            if (group == EditGroup::typing && change.removed.empty() &&
+            (group == EditGroup::markdownWrap ||
+             previous.removed.size() + previous.inserted.size() + change.removed.size() + change.inserted.size() <= 4096)) {
+            if (group == EditGroup::markdownWrap && previous.at == change.at && previous.inserted == change.removed) {
+                previous.inserted = std::move(change.inserted);
+                merged = true;
+            } else if (group == EditGroup::typing && change.removed.empty() &&
                 previous.at + previous.inserted.size() == change.at) {
                 previous.inserted += change.inserted;
                 merged = true;

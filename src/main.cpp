@@ -57,6 +57,12 @@ bool changesWindowGeometry(Uint8 event)
            event == SDL_WINDOWEVENT_MAXIMIZED || event == SDL_WINDOWEVENT_RESTORED;
 }
 
+#ifdef __SWITCH__
+constexpr bool fullscreenAvailable = false;
+#else
+constexpr bool fullscreenAvailable = true;
+#endif
+
 constexpr int touchTarget = 48;
 constexpr int topHeight = 64;
 constexpr int rowHeight = 56;
@@ -73,6 +79,11 @@ constexpr int maxZoom = 400;
 constexpr int zoomStep = 10;
 constexpr auto maxZoomSteps = static_cast<float>((maxZoom - minZoom) / zoomStep);
 constexpr int defaultZoom = 80;
+#ifdef __SWITCH__
+constexpr bool defaultLargerUi = true;
+#else
+constexpr bool defaultLargerUi = false;
+#endif
 constexpr int minEditorWidth = 320;
 constexpr int maxEditorWidth = 2400;
 constexpr int defaultEditorWidth = 960;
@@ -550,10 +561,10 @@ struct ToolbarButton {
 
 constexpr std::array toolbar{
     ToolbarButton{Action::sidebar, "Sidebar", PhosphorIcons::Icon::sidebar, "Q"},
-    ToolbarButton{Action::files, "Files", PhosphorIcons::Icon::files},
-    ToolbarButton{Action::outline, "Outline", PhosphorIcons::Icon::list},
-    ToolbarButton{Action::format, "Formatting", PhosphorIcons::Icon::format},
-    ToolbarButton{Action::writing, "Writing suggestions", PhosphorIcons::Icon::chatCentered},
+    ToolbarButton{Action::files, "Files", PhosphorIcons::Icon::files, "W"},
+    ToolbarButton{Action::outline, "Outline", PhosphorIcons::Icon::list, "E"},
+    ToolbarButton{Action::format, "Formatting", PhosphorIcons::Icon::format, "R"},
+    ToolbarButton{Action::writing, "Writing suggestions", PhosphorIcons::Icon::chatCentered, "T"},
     ToolbarButton{Action::search, "Find", PhosphorIcons::Icon::search, "F"},
     ToolbarButton{Action::mode, "Switch view", PhosphorIcons::Icon::edit},
     ToolbarButton{Action::smaller, "Zoom out", PhosphorIcons::Icon::minus, "Scroll down or Minus"},
@@ -791,7 +802,7 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
     const auto addPlain = [&](std::size_t end) {
         layout.add(plain, end, base, Tone::text, highlight);
     };
-    const auto showMarker = [&](std::size_t start, std::size_t end) {
+    const auto editingRange = [&](std::size_t start, std::size_t end) {
         if (!source) return false;
         if (!caret || (*caret >= start && *caret <= end)) return true;
         const auto gapStart = *caret < start ? *caret : end;
@@ -806,7 +817,7 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
         if (comment != comments.end() && comment->first <= i) {
             addPlain(i);
             plain = std::min(limit, comment->second);
-            if (source) layout.add(i, plain, base, linksOnly ? Tone::text : Tone::markup);
+            if (editingRange(comment->first, plain)) layout.add(i, plain, base, linksOnly ? Tone::text : Tone::markup);
             i = plain - 1;
             continue;
         }
@@ -827,9 +838,10 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
                     layout.spellingExcluded.emplace_back(i, label);
                     layout.spellingExcluded.emplace_back(labelEnd, end + 2);
                     addPlain(i);
-                    if (showMarker(i, label)) layout.add(i, label, base, Tone::accent);
+                    const bool showMarkers = editingRange(i, end + 2);
+                    if (showMarkers) layout.add(i, label, base, Tone::accent);
                     layout.add(label, labelEnd, base | TTF_STYLE_UNDERLINE, Tone::accent, highlight);
-                    if (showMarker(labelEnd, end + 2)) layout.add(labelEnd, end + 2, base, Tone::accent);
+                    if (showMarkers) layout.add(labelEnd, end + 2, base, Tone::accent);
                     if (!source) layout.links.push_back({label, labelEnd, line.substr(body, pipe - body)});
                     plain = end + 2;
                     i = plain - 1;
@@ -853,14 +865,15 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
                 const bool complete = end != std::string_view::npos && middle > i + 1;
                 if (source || complete) {
                     addPlain(i);
-                    if (complete ? showMarker(i, i + 1) : source) layout.add(i, i + 1, base, Tone::accent);
+                    const bool showMarkers = complete ? editingRange(i, end + 1) : source;
+                    if (showMarkers) layout.add(i, i + 1, base, Tone::accent);
                     layout.add(i + 1, middle, base | TTF_STYLE_UNDERLINE, Tone::accent, highlight);
                     plain = end == std::string_view::npos ? limit : end + 1;
                     layout.spellingExcluded.emplace_back(middle, plain);
                     if (complete && web) {
                         layout.links.push_back({i + 1, plain, web->url, true});
                     }
-                    if (complete ? showMarker(middle, plain) : source) layout.add(middle, plain, base, Tone::accent);
+                    if (showMarkers) layout.add(middle, plain, base, Tone::accent);
                     i = plain - 1;
                     continue;
                 }
@@ -879,9 +892,10 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
                 i = end + token.size() - 1;
             } else if (end != std::string_view::npos) {
                 addPlain(i);
-                if (source) layout.add(i, body, base, Tone::markup);
+                const bool showMarkers = editingRange(i, end + token.size());
+                if (showMarkers) layout.add(i, body, base, Tone::markup);
                 layout.add(body, end, base, Tone::accent, highlight);
-                if (source) layout.add(end, end + token.size(), base, Tone::markup);
+                if (showMarkers) layout.add(end, end + token.size(), base, Tone::markup);
                 plain = end + token.size();
                 i = plain - 1;
             } else {
@@ -924,13 +938,14 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
             if (end == std::string_view::npos && !source) continue;
             if (end == std::string_view::npos && i != begin && !isSpace(line[i - 1])) continue;
             const auto contentEnd = std::min(limit, end);
-            const bool contextualMarkers = end != std::string_view::npos && (token.front() == '*' || token.front() == '_');
+            const auto markerEnd = end == std::string_view::npos ? limit : end + token.size();
+            const bool showMarkers = end == std::string_view::npos ? source : editingRange(i, markerEnd);
             addPlain(i);
-            if (contextualMarkers ? showMarker(i, body) : source) layout.add(i, body, base, Tone::markup);
+            if (showMarkers) layout.add(i, body, base, Tone::markup);
             layoutInline(layout, comments, body, contentEnd, base | format, source, caret,
                          highlight || token == "==", nesting + 1);
-            plain = end == std::string_view::npos ? limit : end + token.size();
-            if (contextualMarkers ? showMarker(contentEnd, plain) : source) {
+            plain = markerEnd;
+            if (showMarkers) {
                 layout.add(contentEnd, plain, base, Tone::markup);
             }
             i = plain - 1;
@@ -942,7 +957,7 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
 
 LineLayout layoutLine(Canvas& canvas, std::string_view line, int size, LinePresentation presentation, bool code,
                       bool fence, const std::optional<ListItem>& list, const TextRanges& comments,
-                      std::optional<std::size_t> caret)
+                      std::optional<std::size_t> caret, bool boldHeadings)
 {
     LineLayout layout{canvas, line, size, {}, 0, false, false, {}, {}};
     const bool source = presentation == LinePresentation::liveSource;
@@ -965,7 +980,7 @@ LineLayout layoutLine(Canvas& canvas, std::string_view line, int size, LinePrese
 
     const bool startsInComment = !comments.empty() && comments.front().first == 0;
     const int level = startsInComment ? 0 : headingLevel(line);
-    int base = level ? TTF_STYLE_BOLD : TTF_STYLE_NORMAL;
+    int base = level && boldHeadings ? TTF_STYLE_BOLD : TTF_STYLE_NORMAL;
     const auto prefix = startsInComment ? 0 : blockPrefixEnd(line, level, list);
     const bool editBlockPrefix = caret && *caret < prefix;
     if (editBlockPrefix) layout.add(0, prefix, TTF_STYLE_NORMAL, Tone::markup);
@@ -1366,6 +1381,7 @@ struct FileRow {
 
 struct InlineRename {
     FileRow row;
+    bool inTitle = false;
     Document field;
     Clock::time_point edited = Clock::now();
 };
@@ -1380,15 +1396,15 @@ constexpr int searchRowHeight = 66;
 constexpr int settingsRowTop = touchTarget + 4;
 constexpr std::size_t onigiriToolbarIndex = toolbar.size() - 2;
 
-enum class SettingsPage { root, editorTheme, files, onigiri };
+enum class SettingsPage { root, theme, editor, files, onigiri };
 enum SettingsRow : std::size_t {
-    editorThemeCategory, filesCategory,
-    fontSetting, editorWidthSetting, themeSetting, minimalTopBarSetting,
-    colorSettings, resetColorsSetting = colorSettings + 3, countsSetting,
-    autosaveSetting, temporarySetting, filesSetting, fileDialogSetting,
+    themeCategory, editorCategory, filesCategory,
+    themeSetting, colorSettings, resetColorsSetting = colorSettings + 3,
+    fontSetting, headingWeightSetting, editorWidthSetting, uiScaleSetting, scrollbarSetting, minimalTopBarSetting, countsSetting,
+    autosaveSetting, filesSetting, fileDialogSetting,
     welcomeSetting,
 #ifdef __SWITCH__
-    keyboardSetting,
+    keyboardSetting, hbmenuFavoritesSetting,
 #endif
     focusSetting, fullscreenSetting, shortcutsSetting, creditsSetting, resetDefaultsSetting, settingsRowCount
 };
@@ -1400,14 +1416,15 @@ struct SettingsPageLayout {
 };
 
 constexpr std::array settingsPages{
-    SettingsPageLayout{"Settings", editorThemeCategory, fontSetting},
-    SettingsPageLayout{"Editor Theme", fontSetting, autosaveSetting},
+    SettingsPageLayout{"Settings", themeCategory, themeSetting},
+    SettingsPageLayout{"Theme", themeSetting, fontSetting},
+    SettingsPageLayout{"Editor", fontSetting, autosaveSetting},
     SettingsPageLayout{"Files & recovery", autosaveSetting, welcomeSetting},
     SettingsPageLayout{"OniMD", welcomeSetting, settingsRowCount}
 };
 
 enum class ScrollArea { none, sidebar, editor, settings };
-enum class TouchPhase { pending, scrolling, selecting, handled };
+enum class TouchPhase { pending, scrolling, selecting, scrollbar, handled };
 
 struct TouchGesture {
     SDL_TouchID device;
@@ -1437,9 +1454,12 @@ private:
     Canvas canvas;
 #ifdef __SWITCH__
     SwitchKeyboard switchKeyboard;
+    std::optional<HidTouchState> switchFinger;
+    bool pollSwitchTouch(SDL_Event& event, bool foreground);
     void showKeyboardDialog();
 #endif
     bool waitForInput(SDL_Event& event, int timeout = -1, bool acceptKeyboard = true);
+    bool readInput(SDL_Event& event, int timeout, bool acceptKeyboard);
     bool waitForDialogInput(SDL_Event& event, bool blinking, Clock::time_point edited);
     std::optional<Canvas> editorTypeface;
     std::vector<std::unique_ptr<SDL_GameController, decltype(&SDL_GameControllerClose)>> gamepads;
@@ -1505,9 +1525,13 @@ private:
     // Start of a pair the editor closed by itself, so Backspace can take both.
     std::optional<Document::Position> autoPair;
     bool showCounts = true;
-    bool showHistory = true;
+    bool boldHeadings = false;
+    bool showScrollbar = true;
+    bool largerUi = defaultLargerUi;
+    std::optional<int> scrollbarGrab;
+    bool showHistory = false;
 #ifdef _WIN32
-    bool systemFileDialogs = true;
+    bool systemFileDialogs = false;
 #endif
     std::optional<SettingsRow> settingsDropdown;
     std::optional<SettingsRow> settingsFocus;
@@ -1532,6 +1556,7 @@ private:
     mutable std::optional<std::size_t> outlineRevision;
     int width = 1280;
     int height = 720;
+    SDL_Point windowPixels{};
     SDL_Point renderSize{};
     Clock::time_point resizeCheckUntil{};
     int mouseX = -1;
@@ -1567,6 +1592,14 @@ private:
     SDL_Rect searchField() const;
     SDL_Rect editorArea() const;
     SDL_Rect writingColumn() const;
+    SDL_Rect titleRegion() const;
+    SDL_Rect titleNameRect();
+    SDL_Rect titleRenameRect() const;
+    int editorScrollLimit();
+    SDL_Rect scrollbarTrack() const;
+    SDL_Rect scrollbarThumb(SDL_Rect track, int limit) const;
+    bool startScrollbarDrag();
+    void dragScrollbar();
     SDL_Rect toolbarRect(std::size_t index) const;
     SDL_Rect fileToolbarRect(std::size_t index) const;
     SDL_Rect addDocumentRect(std::size_t count) const;
@@ -1637,8 +1670,13 @@ private:
     void openDialog();
     void openPath(const fs::path& path);
     void importFolder(const fs::path& folder);
-    int chooseAction(const char* title, const std::string& message, const std::vector<const char*>& labels, int primary = 0);
-    void startRename(const FileRow& row);
+    int chooseAction(const char* title, const std::string& message, const std::vector<const char*>& labels,
+                     int primary = 0, const char* toggleLabel = nullptr, bool* toggle = nullptr);
+    void confirmClearHistory();
+#ifdef __SWITCH__
+    void showHbmenuFavorites();
+#endif
+    void startRename(const FileRow& row, bool inTitle = false);
     bool applyRename(const FileRow& row, std::string_view name);
     bool commitRename();
     std::optional<std::size_t> renameRowIndex(const std::vector<FileRow>& rows) const;
@@ -1762,13 +1800,39 @@ SDL_Rect App::editorArea() const
 SDL_Rect App::writingColumn() const
 {
     auto area = editorArea();
-    const int gutter = focusMode ? 2 * toolbarTarget() + 16 : inset;
+    const int gutter = focusMode ? 2 * toolbarTarget() + 16 : showScrollbar ? 32 : inset;
     const int available = std::max(1, area.w - 2 * gutter);
     const int limit = editorWidthInput ? parseEditorWidth(editorWidthInput->text).value_or(editorWidth) : editorWidth;
     const int columnWidth = fullEditorWidth ? available : std::min(available, limit);
     area.x += (area.w - columnWidth) / 2;
     area.w = columnWidth;
     return area;
+}
+
+SDL_Rect App::titleRegion() const
+{
+    if (focusMode) return {};
+    const auto left = toolbarRect(lastLeftToolbarButton());
+    const int start = left.x + left.w + 8;
+    const int available = toolbarRect(toolbarRightStart).x - 8 - start;
+    if (available < 64) return {};
+    return {start, 0, available, topHeight};
+}
+
+SDL_Rect App::titleNameRect()
+{
+    const auto region = titleRegion();
+    const auto filename = displayFileName(fs::u8path(tab().name()));
+    const int nameWidth = std::min(region.w, static_cast<int>(std::ceil(canvas.width(filename, 17))));
+    return {region.x + (region.w - nameWidth) / 2, 14, nameWidth, 36};
+}
+
+SDL_Rect App::titleRenameRect() const
+{
+    auto region = titleRegion();
+    region.y = (topHeight - touchTarget) / 2;
+    region.h = touchTarget;
+    return region;
 }
 
 SDL_Rect App::toolbarRect(std::size_t index) const
@@ -1848,7 +1912,7 @@ WrappedLine App::layout(std::size_t row)
     const int firstHeight = mode == Mode::live && item && item->checkbox
         ? std::max(touchTarget, rowHeight) : rowHeight;
     return wrapLine(layoutLine(editorCanvas(), line, size, presentation, code, document().fenceLines[row],
-                               item, comments, caret),
+                               item, comments, caret, boldHeadings),
                     static_cast<float>(std::max(1, writingColumn().w - 4)), firstHeight, rowHeight);
 }
 
@@ -2332,6 +2396,11 @@ bool emptyPair(const Document& doc, Document::Position offset)
 void App::insertText(std::string_view input, Document::EditGroup group)
 {
     auto& doc = document();
+    const auto revision = doc.lineChange().revision;
+    if (group == Document::EditGroup::typing && doc.wrapSelectionWithMarkdown(input)) {
+        if (doc.lineChange().revision != revision) markChanged();
+        return;
+    }
     const auto begin = doc.selectionStart();
     const auto end = doc.selectionEnd();
     const auto row = doc.rowAt(begin);
@@ -2363,6 +2432,16 @@ void App::insertText(std::string_view input, Document::EditGroup group)
             (begin == start + 1 || doc.text[begin - 2] != marker);
         if (finishesOpening || input.size() == length) {
             doc.insertMarkdownPair(begin, marker, input.size());
+            markChanged();
+            return;
+        }
+    }
+    if (group == Document::EditGroup::typing && begin != end && input.size() == 1) {
+        if (const char closer = pairCloser(input.front())) {
+            std::string wrapped(1, input.front());
+            wrapped += doc.selected();
+            wrapped += closer;
+            doc.replace(wrapped);
             markChanged();
             return;
         }
@@ -2608,11 +2687,65 @@ void App::newDocument()
     activate(tabs.size() - 1);
 }
 
-int App::chooseAction(const char* title, const std::string& message, const std::vector<const char*>& labels, int primary)
+void App::confirmClearHistory()
+{
+    auto entries = closedHistory();
+    if (entries.empty()) return;
+    bool includeDrafts = false;
+    const auto drafts = std::count_if(entries.begin(), entries.end(), [&](const auto& file) {
+        return isTemporaryDraftPath(file, draftDirectory);
+    });
+    const auto savedCount = entries.size() - static_cast<std::size_t>(drafts);
+    const auto message = savedCount == 0 ? std::string("There are only temporary drafts in closed history.") :
+        std::to_string(savedCount) + (savedCount == 1 ? " saved file will leave this list.\n" : " saved files will leave this list.\n") +
+        "Saved files stay on disk.";
+    const auto toggle = "Include temporary drafts (" + std::to_string(drafts) + ")";
+    if (chooseAction("Clear closed history", message, {"Cancel", "Clear history"}, 0,
+                     drafts ? toggle.c_str() : nullptr, drafts ? &includeDrafts : nullptr) != 1) return;
+    if (!includeDrafts) {
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const auto& file) {
+            return isTemporaryDraftPath(file, draftDirectory);
+        }), entries.end());
+    }
+    removeHistoryEntries(std::move(entries), includeDrafts);
+}
+
+#ifdef __SWITCH__
+void App::showHbmenuFavorites()
+{
+    constexpr auto title = "Homebrew Menu favorites";
+    const fs::path nro = "sdmc:/switch/OniMD/OniMD.nro";
+    std::error_code error;
+    if (!fs::is_regular_file(nro, error)) {
+        chooseAction(title, "Copy OniMD.nro to /switch/OniMD/ on the SD card.\n"
+                            "Then highlight OniMD in hbmenu and press X to favorite it.", {"OK"});
+        return;
+    }
+    // hbmenu keeps an empty .<filename>.star file beside each favorite.
+    const auto favorite = nro.parent_path() / ".OniMD.nro.star";
+    if (fs::exists(favorite, error)) {
+        chooseAction(title, "OniMD is already starred in the Homebrew Menu.\n"
+                            "Press X on its hbmenu entry to remove the star.", {"OK"});
+        return;
+    }
+    if (chooseAction(title, "Add OniMD to the starred entries in the Homebrew Menu.\n"
+                            "The star appears the next time hbmenu opens.", {"Cancel", "Add favorite"}) != 1) return;
+    std::ofstream marker(favorite, std::ios::app);
+    marker.close();
+    if (marker) setStatus("Added OniMD to Homebrew Menu favorites.");
+    else chooseAction(title, "Could not save the favorite. Press X on OniMD in hbmenu.", {"OK"});
+}
+#endif
+
+int App::chooseAction(const char* title, const std::string& message, const std::vector<const char*>& labels,
+                      int primary, const char* toggleLabel, bool* toggle)
 {
     enableGamepads();
     const auto& ink = palette();
     const int count = static_cast<int>(labels.size());
+    const int first = toggle ? -1 : 0;
+    const int lines = 1 + static_cast<int>(std::count(message.begin(), message.end(), '\n'));
+    const int dividerY = 88 + (lines - 1) * 24 + (toggle ? 76 : 0);
     int selected = primary;
     bool mousePressed = false;
     stopDragging();
@@ -2620,20 +2753,35 @@ int App::chooseAction(const char* title, const std::string& message, const std::
         draw(false);
         dimEditor();
         const int modalWidth = std::min(width - 32, 584);
-        const SDL_Rect box{(width - modalWidth) / 2, (height - 160) / 2, modalWidth, 160};
+        const int modalHeight = dividerY + 72;
+        const SDL_Rect box{(width - modalWidth) / 2, (height - modalHeight) / 2, modalWidth, modalHeight};
         std::vector<SDL_Rect> buttons(labels.size());
         canvas.fill({box.x - 1, box.y - 1, box.w + 2, box.h + 2}, ink.border);
         canvas.fill(box, ink.panel);
         canvas.text(title, box.x + 20, box.y + 15, 20, ink.text, TTF_STYLE_BOLD);
         const auto close = drawPopupClose(box);
-        const SDL_Rect messageClip{box.x + 16, box.y + 54, box.w - 32, 32};
+        const SDL_Rect messageClip{box.x + 16, box.y + 54, box.w - 32, lines * 24 + 8};
         SDL_RenderSetClipRect(canvas.renderer, &messageClip);
-        canvas.text(message, messageClip.x, messageClip.y, 16, ink.text);
+        std::string_view remaining = message;
+        for (int line = 0; line < lines; ++line) {
+            const auto next = remaining.find('\n');
+            canvas.text(remaining.substr(0, next), messageClip.x, messageClip.y + line * 24, 16, ink.text);
+            if (next != std::string_view::npos) remaining.remove_prefix(next + 1);
+        }
         SDL_RenderSetClipRect(canvas.renderer, nullptr);
-        canvas.fill({box.x + 16, box.y + 88, box.w - 32, 1}, ink.border);
+        const SDL_Rect toggleRect{box.x + 12, box.y + dividerY - 78, box.w - 24, touchTarget};
+        if (toggle) {
+            canvas.fill(toggleRect, selected == -1 ? ink.selection : hit(toggleRect) ? ink.hover : ink.background);
+            const auto icon = *toggle ? PhosphorIcons::Icon::checkCircle : PhosphorIcons::Icon::circle;
+            canvas.icon(icon, toggleRect.x + 20, toggleRect.y + touchTarget / 2, ink.indicator);
+            canvas.text(toggleLabel, toggleRect.x + 40, toggleRect.y + 12, 16, ink.text);
+            canvas.text("Selected drafts will be scheduled for deletion.", toggleRect.x + 12,
+                        toggleRect.y + touchTarget + 1, 14, ink.muted);
+        }
+        canvas.fill({box.x + 16, box.y + dividerY, box.w - 32, 1}, ink.border);
         for (int i = 0; i < count; ++i) {
             const int cell = (box.w - 24) / count;
-            const auto button = buttons[i] = {box.x + 12 + cell * i, box.y + 100, cell - 4, touchTarget};
+            const auto button = buttons[i] = {box.x + 12 + cell * i, box.y + dividerY + 12, cell - 4, touchTarget};
             canvas.fill(button, i == primary ? ink.selection : hit(button) ? ink.hover : ink.background);
             canvas.color(i == selected ? ink.indicator : ink.border);
             SDL_RenderDrawRect(canvas.renderer, &button);
@@ -2652,16 +2800,27 @@ int App::chooseAction(const char* title, const std::string& message, const std::
                 switch (event.cbutton.button) {
                 case SDL_CONTROLLER_BUTTON_DPAD_LEFT: key = SDLK_LEFT; break;
                 case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: key = SDLK_RIGHT; break;
+                case SDL_CONTROLLER_BUTTON_DPAD_UP: key = SDLK_UP; break;
+                case SDL_CONTROLLER_BUTTON_DPAD_DOWN: key = SDLK_DOWN; break;
                 case SDL_CONTROLLER_BUTTON_A: key = SDLK_RETURN; break;
                 case SDL_CONTROLLER_BUTTON_B: key = SDLK_ESCAPE; break;
                 default: break;
                 }
             }
             if (key == SDLK_ESCAPE) return -1;
-            if ((key == SDLK_RETURN || key == SDLK_KP_ENTER) &&
-                (event.type != SDL_KEYDOWN || !event.key.repeat)) return selected;
-            if (key == SDLK_RIGHT || key == SDLK_TAB) selected = (selected + 1) % count;
-            if (key == SDLK_LEFT) selected = (selected + count - 1) % count;
+            const bool confirm = key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE;
+            if (confirm && (event.type != SDL_KEYDOWN || !event.key.repeat)) {
+                if (selected == -1) *toggle = !*toggle;
+                else return selected;
+            }
+            if (key == SDLK_UP && toggle) selected = -1;
+            if (key == SDLK_DOWN && selected == -1) selected = primary;
+            if (key == SDLK_TAB) {
+                const int next = (event.key.keysym.mod & KMOD_SHIFT) ? selected - 1 : selected + 1;
+                selected = next < first ? count - 1 : next >= count ? first : next;
+            }
+            if (key == SDLK_RIGHT && selected >= 0) selected = (selected + 1) % count;
+            if (key == SDLK_LEFT && selected >= 0) selected = (selected + count - 1) % count;
         }
         if (event.type == SDL_MOUSEMOTION) {
             mouseX = event.motion.x;
@@ -2677,6 +2836,10 @@ int App::chooseAction(const char* title, const std::string& message, const std::
                 ? SDL_Point{static_cast<int>(event.tfinger.x * width), static_cast<int>(event.tfinger.y * height)}
                 : SDL_Point{event.button.x, event.button.y};
             if (SDL_PointInRect(&point, &close)) return -1;
+            if (toggle && SDL_PointInRect(&point, &toggleRect)) {
+                selected = -1;
+                *toggle = !*toggle;
+            }
             for (int i = 0; i < count; ++i) {
                 if (SDL_PointInRect(&point, &buttons[i])) return i;
             }
@@ -2843,18 +3006,87 @@ SDL_Keysym dialogKey(const SDL_Event& event)
     return key;
 }
 
+#ifdef __SWITCH__
+bool App::pollSwitchTouch(SDL_Event& event, bool foreground)
+{
+    if (!foreground) {
+        switchFinger.reset();
+        if (touch) {
+            touch.reset();
+            scrollbarGrab.reset();
+            mouseX = mouseY = -1;
+        }
+        return false;
+    }
+
+    HidTouchScreenState state{};
+    if (hidGetTouchScreenStates(&state, 1) == 0) return false;
+
+    const HidTouchState* contact = nullptr;
+    for (int i = 0; i < state.count; ++i) {
+        const auto& candidate = state.touches[i];
+        if (candidate.attributes & HidTouchAttribute_End) continue;
+        if (!switchFinger || candidate.finger_id == switchFinger->finger_id) {
+            contact = &candidate;
+            break;
+        }
+    }
+
+    Uint32 type;
+    if (!switchFinger) {
+        if (!contact) return false;
+        type = SDL_FINGERDOWN;
+    } else if (!contact) {
+        contact = &*switchFinger;
+        type = SDL_FINGERUP;
+    } else {
+        if (contact->x == switchFinger->x && contact->y == switchFinger->y) return false;
+        type = SDL_FINGERMOTION;
+    }
+
+    event = {};
+    event.tfinger.type = type;
+    event.tfinger.touchId = 1;
+    event.tfinger.fingerId = contact->finger_id;
+    // The Switch digitizer reports coordinates in its 1280 by 720 handheld space.
+    event.tfinger.x = contact->x / 1280.0f;
+    event.tfinger.y = contact->y / 720.0f;
+
+    if (type == SDL_FINGERUP) switchFinger.reset();
+    else switchFinger = *contact;
+    return true;
+}
+#endif
+
 bool App::waitForInput(SDL_Event& event, int timeout, bool acceptKeyboard)
+{
+    if (!readInput(event, timeout, acceptKeyboard)) return false;
+    const auto x = [&](int position) { return position * width / std::max(1, windowPixels.x); };
+    const auto y = [&](int position) { return position * height / std::max(1, windowPixels.y); };
+    if (event.type == SDL_MOUSEMOTION) {
+        event.motion.x = x(event.motion.x);
+        event.motion.y = y(event.motion.y);
+    } else if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) {
+        event.button.x = x(event.button.x);
+        event.button.y = y(event.button.y);
+    }
+    return true;
+}
+
+bool App::readInput(SDL_Event& event, int timeout, bool acceptKeyboard)
 {
 #ifdef __SWITCH__
     const auto deadline = Clock::now() + std::chrono::milliseconds(std::max(timeout, 0));
     do {
-        switchKeyboard.setForeground(appletGetFocusState() == AppletFocusState_InFocus);
+        const auto focus = appletGetFocusState();
+        const bool touchActive = focus != AppletFocusState_OutOfFocus && focus != AppletFocusState_Background;
+        switchKeyboard.setForeground(focus == AppletFocusState_InFocus);
         switchKeyboard.update(acceptKeyboard);
-        if (SDL_PollEvent(&event)) return true;
+        if (pollSwitchTouch(event, touchActive) || SDL_PollEvent(&event)) return true;
         const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
         if (timeout >= 0 && remaining <= 0) return false;
         const int interval = switchKeyboard.waitMilliseconds();
-        const int delay = interval < 0 ? 250 : interval;
+        const int delay = touchActive ? (interval < 0 ? 8 : std::min(8, interval)) : (interval < 0 ? 250 : interval);
         const int wait = timeout < 0 ? delay : static_cast<int>(std::min<long long>(remaining, delay));
         if (SDL_WaitEventTimeout(&event, wait)) return true;
     } while (true);
@@ -3343,7 +3575,7 @@ fs::path App::saveLocation(std::string_view suggested)
 
 void App::openDialog()
 {
-    const auto choice = chooseAction("Open", "Open a file or add a folder’s Markdown files to the Files sidebar.",
+    const auto choice = chooseAction("Open", "Open a file or add a folder’s Markdown files to file history.",
                                      {"Open Folder", "Open File"}, 1);
     if (choice < 0) return;
     const bool folder = choice == 0;
@@ -3418,7 +3650,7 @@ void App::newSavedDocument()
 
 std::optional<std::size_t> App::renameRowIndex(const std::vector<FileRow>& rows) const
 {
-    if (!inlineRename) return {};
+    if (!inlineRename || inlineRename->inTitle) return {};
     const auto& target = inlineRename->row;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         if (target.tab ? rows[i].tab == target.tab : !rows[i].tab && samePath(rows[i].file, target.file)) return i;
@@ -3446,18 +3678,23 @@ SDL_Rect App::renameFieldRect(std::size_t index, const FileRow& row)
             fileRowStatusX(fileRowStatus(row)) - 20, touchTarget};
 }
 
-void App::startRename(const FileRow& row)
+void App::startRename(const FileRow& row, bool inTitle)
 {
     if (row.tab && tabs[*row.tab].referenceDoc) return;
-    if (focusMode) toggleFocusMode();
-    if (panel != Panel::files || !sidebar) showPanel(Panel::files);
+    if (!inTitle) {
+        if (focusMode) toggleFocusMode();
+        if (panel != Panel::files || !sidebar) showPanel(Panel::files);
+    }
+    searchFocused = false;
     const auto path = row.tab ? tabs[*row.tab].document.path : row.file;
     const auto* draft = draftHistory(path);
     const auto name = draft ? draft->temporaryName : row.tab ? tabs[*row.tab].name() : path.filename().u8string();
     inlineRename.emplace();
     inlineRename->row = row;
+    inlineRename->inTitle = inTitle;
     inlineRename->field.reset(displayFileName(fs::u8path(name)));
     inlineRename->field.move(inlineRename->field.text.size(), true);
+    if (inTitle) return;
 
     const auto rows = fileRows();
     if (const auto index = renameRowIndex(rows)) {
@@ -3684,7 +3921,7 @@ void App::loadSettings()
         const auto key = std::string_view(line).substr(0, separator);
         const auto value = std::string_view(line).substr(separator + 1);
 #ifdef _WIN32
-        if (key == "file_dialogs") systemFileDialogs = value != "custom";
+        if (key == "file_dialogs") systemFileDialogs = value == "system";
 #endif
         if (key == "autosave_interval") {
             for (std::size_t i = 0; i < autosaveIntervals.size(); ++i) {
@@ -3693,10 +3930,16 @@ void App::loadSettings()
         } else if (key == "editor_font") {
             const int index = editorFontIndex(value);
             if (index >= 0) applyEditorFont(index);
+        } else if (key == "heading_weight") {
+            boldHeadings = value == "bold";
+        } else if (key == "ui_scale") {
+            largerUi = value == "125";
+        } else if (key == "editor_scrollbar") {
+            showScrollbar = value != "off";
         } else if (key == "outline_counts") {
             showCounts = value != "off";
         } else if (key == "show_history") {
-            showHistory = value != "off";
+            showHistory = value == "on";
         } else if (key == "minimal_top_bar") {
             minimalTopBar = value == "on";
         } else if (key == "sidebar_visible") {
@@ -3774,6 +4017,9 @@ bool App::saveSettings()
 #endif
     output << "autosave_interval=" << autosaveIntervals[autosaveChoice].count() << '\n';
     output << "editor_font=" << editorFontKey << '\n';
+    output << "heading_weight=" << (boldHeadings ? "bold" : "regular") << '\n';
+    output << "ui_scale=" << (largerUi ? 125 : 100) << '\n';
+    output << "editor_scrollbar=" << (showScrollbar ? "on" : "off") << '\n';
     output << "palette_version=3\n";
     output << "outline_counts=" << (showCounts ? "on" : "off") << '\n';
     output << "show_history=" << (showHistory ? "on" : "off") << '\n';
@@ -3864,9 +4110,13 @@ void App::resetToDefaults()
     darkColors = defaultColors(false);
     customColors = defaultColors(false);
     showCounts = true;
-    showHistory = true;
+    showHistory = false;
+    boldHeadings = false;
+    showScrollbar = true;
+    largerUi = defaultLargerUi;
+    syncViewport(true);
 #ifdef _WIN32
-    systemFileDialogs = true;
+    systemFileDialogs = false;
 #endif
     autosaveChoice = 0;
     mode = Mode::live;
@@ -4108,29 +4358,35 @@ void App::inputColor(std::string_view input)
 std::string_view App::settingsLabel(SettingsRow row) const
 {
     switch (row) {
-    case editorThemeCategory: return settingsPages[static_cast<std::size_t>(SettingsPage::editorTheme)].title;
+    case themeCategory: return settingsPages[static_cast<std::size_t>(SettingsPage::theme)].title;
+    case editorCategory: return settingsPages[static_cast<std::size_t>(SettingsPage::editor)].title;
     case filesCategory: return "Files & recovery";
     case fontSetting: return "Editor font";
+    case headingWeightSetting: return boldHeadings ? "Heading weight: Bold" : "Heading weight: Regular";
+    case uiScaleSetting: return largerUi ? "UI scale: 125%" : "UI scale: 100%";
+    case scrollbarSetting: return showScrollbar ? "Editor scrollbar: On" : "Editor scrollbar: Off";
     case editorWidthSetting: return "Editor width";
     case themeSetting: return "Theme";
     case minimalTopBarSetting: return minimalTopBar ? "Minimal TopBar: On" : "Minimal TopBar: Off";
-    case countsSetting: return showCounts ? "Words and characters: Shown" : "Words and characters: Hidden";
+    case countsSetting: return showCounts ? "Count words and characters: On" : "Count words and characters: Off";
     case resetColorsSetting: return "Reset colors";
     case autosaveSetting: return "Autosave interval";
-    case temporarySetting: return "Temporary recovery after 5 minutes";
-    case filesSetting: return showHistory ? "Files: All files" : "Files: Open files only";
+    case filesSetting:
+        return showHistory ? "Sidebar files: Show file history" : "Sidebar files: Show only open files";
     case fileDialogSetting:
 #ifdef _WIN32
-        return systemFileDialogs ? "File dialogs: System default" : "File dialogs: OniMD";
-#else
-        return "File dialogs: OniMD";
+        if (systemFileDialogs) return "File dialog: System default";
 #endif
+        return "File dialog: OniMD file explorer";
     case welcomeSetting: return "Welcome";
 #ifdef __SWITCH__
     case keyboardSetting: return "Keyboard";
+    case hbmenuFavoritesSetting: return "Homebrew Menu favorites";
 #endif
     case focusSetting: return focusMode ? "Exit focus mode" : "Enter focus mode";
-    case fullscreenSetting: return isFullscreen() ? "Exit fullscreen" : "Enter fullscreen";
+    case fullscreenSetting:
+        if (!fullscreenAvailable) return "Fullscreen unavailable";
+        return isFullscreen() ? "Exit fullscreen" : "Enter fullscreen";
     case shortcutsSetting: return "Shortcuts";
     case creditsSetting: return "Credits & license";
     case resetDefaultsSetting: return "Reset to Default";
@@ -4172,6 +4428,7 @@ void App::revealSettingsRow(int index)
 
 void App::activateSettingsRow(SettingsRow row)
 {
+    if (!fullscreenAvailable && row == fullscreenSetting) return;
     if (row == resetDefaultsSetting) {
         resetToDefaults();
         return;
@@ -4179,7 +4436,8 @@ void App::activateSettingsRow(SettingsRow row)
     if (row != editorWidthSetting) finishEditorWidth(true);
     finishColor(true);
     switch (row) {
-    case editorThemeCategory: showSettingsPage(SettingsPage::editorTheme); break;
+    case themeCategory: showSettingsPage(SettingsPage::theme); break;
+    case editorCategory: showSettingsPage(SettingsPage::editor); break;
     case filesCategory: showSettingsPage(SettingsPage::files); break;
     case fontSetting:
         refreshCustomFonts();
@@ -4205,6 +4463,21 @@ void App::activateSettingsRow(SettingsRow row)
         saveSettings();
         break;
     case minimalTopBarSetting: toggleMinimalTopBar(); break;
+    case headingWeightSetting:
+        boldHeadings = !boldHeadings;
+        lineTops.clear();
+        revealCursor = true;
+        saveSettings();
+        break;
+    case uiScaleSetting:
+        largerUi = !largerUi;
+        resize();
+        saveSettings();
+        break;
+    case scrollbarSetting:
+        showScrollbar = !showScrollbar;
+        saveSettings();
+        break;
     case countsSetting:
         showCounts = !showCounts;
         panelScroll = std::min(panelScroll, sidebarScrollLimit());
@@ -4225,6 +4498,7 @@ void App::activateSettingsRow(SettingsRow row)
     case welcomeSetting: openReference(ReferenceDoc::welcome); break;
 #ifdef __SWITCH__
     case keyboardSetting: showKeyboardDialog(); break;
+    case hbmenuFavoritesSetting: showHbmenuFavorites(); break;
 #endif
     case focusSetting: toggleFocusMode(); break;
     case fullscreenSetting:
@@ -4499,7 +4773,10 @@ void App::settingsKey(SDL_Keysym key)
         const int direction = key.sym == SDLK_UP || (key.sym == SDLK_TAB && (key.mod & KMOD_SHIFT)) ? -1 : 1;
         const int count = static_cast<int>(layout.end - layout.first);
         const int index = settingsFocus ? static_cast<int>(*settingsFocus - layout.first) : direction < 0 ? count : -1;
-        const int next = std::clamp(index + direction, 0, count - 1);
+        int next = std::clamp(index + direction, 0, count - 1);
+        if (!fullscreenAvailable && layout.first + next == fullscreenSetting) {
+            next = std::clamp(next + direction, 0, count - 1);
+        }
         settingsFocus = static_cast<SettingsRow>(layout.first + next);
         revealSettingsRow(next);
     }
@@ -4568,8 +4845,9 @@ void App::clickSettings()
         return;
     }
 
-    settingsFocus.reset();
     const auto row = static_cast<SettingsRow>(index);
+    if (!fullscreenAvailable && row == fullscreenSetting) return;
+    settingsFocus.reset();
     if (row == fontSetting && hit(fontFolderButton())) {
         finishEditorWidth(true);
         finishColor(true);
@@ -4599,11 +4877,12 @@ void App::clickSettings()
 
 bool App::isFullscreen() const
 {
-    return window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+    return fullscreenAvailable && window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
 }
 
 void App::toggleFullscreen()
 {
+    if (!fullscreenAvailable) return;
     if (SDL_SetWindowFullscreen(window, isFullscreen() ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP) != 0) {
         setStatus("Could not switch fullscreen mode.");
     } else {
@@ -5099,6 +5378,7 @@ void App::clickWriting()
 
 void App::shortcut(SDL_Keysym key)
 {
+    if (!fullscreenAvailable && key.sym == SDLK_F11) return;
     if (key.sym != SDLK_LSHIFT && key.sym != SDLK_RSHIFT && key.sym != SDLK_TAB) writing.highlighted.reset();
     if (key.sym == SDLK_F9) {
         toggleMinimalTopBar();
@@ -5158,6 +5438,7 @@ void App::shortcut(SDL_Keysym key)
         return;
     }
     if (command) {
+        if (key.sym == SDLK_F4 && !extend) { closeTab(activeTab); return; }
         // Layouts such as QWERTZ report the key that types "+" (the dead acute
         // key, Shift+"+") as a layout-specific keysym instead of SDLK_EQUALS, so
         // the physical scancode and the typed characters are accepted as well.
@@ -5184,8 +5465,12 @@ void App::shortcut(SDL_Keysym key)
             return;
         case SDLK_w:
             if (extend) closeAll(false);
+            else if (key.mod & KMOD_CTRL) action(Action::files);
             else closeTab(activeTab);
             return;
+        case SDLK_e: if ((key.mod & KMOD_CTRL) && !extend) action(Action::outline); return;
+        case SDLK_r: if ((key.mod & KMOD_CTRL) && !extend) action(Action::format); return;
+        case SDLK_t: if ((key.mod & KMOD_CTRL) && !extend) action(Action::writing); return;
         case SDLK_TAB:
             activate(extend ? (activeTab + tabs.size() - 1) % tabs.size() : (activeTab + 1) % tabs.size());
             return;
@@ -5423,14 +5708,19 @@ void App::click(int clicks, bool fromTouch)
     writing.highlighted.reset();
     if (clickRemovedDraftReport()) return;
     if (inlineRename) {
-        const auto rows = fileRows();
-        if (const auto index = renameRowIndex(rows)) {
-            const auto field = renameFieldRect(*index, rows[*index]);
-            if (mouseY >= fileListTop && mouseY < addDocumentRect(rows.size()).y && hit(field)) {
-                placeFieldCaret(canvas, field, inlineRename->field, mouseX, true, clicks > 1);
-                inlineRename->edited = Clock::now();
-                return;
+        SDL_Rect field{};
+        if (inlineRename->inTitle) field = titleRenameRect();
+        else {
+            const auto rows = fileRows();
+            if (const auto index = renameRowIndex(rows);
+                index && mouseY >= fileListTop && mouseY < addDocumentRect(rows.size()).y) {
+                field = renameFieldRect(*index, rows[*index]);
             }
+        }
+        if (hit(field)) {
+            placeFieldCaret(canvas, field, inlineRename->field, mouseX, true, clicks > 1);
+            inlineRename->edited = Clock::now();
+            return;
         }
         commitRename();
         return;
@@ -5465,6 +5755,14 @@ void App::click(int clicks, bool fromTouch)
         clickSettings();
         return;
     }
+    if (clicks > 1 && hit(titleNameRect())) {
+        startRename({{}, activeTab}, true);
+        return;
+    }
+    if (!fromTouch && startScrollbarDrag()) {
+        SDL_CaptureMouse(SDL_TRUE);
+        return;
+    }
     if (sidebarVisible() && mouseX < panelWidth() && mouseY >= topHeight) {
         if (panel == Panel::writing) {
             clickWriting();
@@ -5490,7 +5788,7 @@ void App::click(int clicks, bool fromTouch)
             if (hit(fileToolbarRect(2))) { save(activeTab); return; }
 
             if (hit(fileToolbarRect(clearHistoryButton))) {
-                removeHistoryEntries(closedHistory(), true);
+                confirmClearHistory();
                 return;
             }
             const auto rows = fileRows();
@@ -5695,8 +5993,9 @@ void App::dragSelection()
 
 void App::stopDragging()
 {
-    if (!dragging) return;
+    if (!dragging && !scrollbarGrab) return;
     dragging = false;
+    scrollbarGrab.reset();
     SDL_CaptureMouse(SDL_FALSE);
 }
 
@@ -5715,16 +6014,20 @@ void App::syncViewport(bool force)
     SDL_GetWindowSize(window, &windowSize.x, &windowSize.y);
     if (SDL_GetRendererOutputSize(canvas.renderer, &pixels.x, &pixels.y) != 0 ||
         windowSize.x <= 0 || windowSize.y <= 0 || pixels.x <= 0 || pixels.y <= 0) return;
-    if (!force && windowSize.x == width && windowSize.y == height &&
+    if (!force && windowSize.x == windowPixels.x && windowSize.y == windowPixels.y &&
         pixels.x == renderSize.x && pixels.y == renderSize.y) return;
 
-    // Draw in window coordinates without SDL's centered logical-size viewport.
-    const auto scaleX = static_cast<float>(pixels.x) / windowSize.x;
-    const auto scaleY = static_cast<float>(pixels.y) / windowSize.y;
+    // Keep room for the toolbar and dialogs when a scaled window is resized.
+    const float uiScale = largerUi ? std::max(1.f, std::min({1.25f, windowSize.x / 680.f, windowSize.y / 480.f})) : 1.f;
+    const int logicalWidth = static_cast<int>(std::lround(windowSize.x / uiScale));
+    const int logicalHeight = static_cast<int>(std::lround(windowSize.y / uiScale));
+    const auto scaleX = static_cast<float>(pixels.x) / logicalWidth;
+    const auto scaleY = static_cast<float>(pixels.y) / logicalHeight;
     if (SDL_RenderSetScale(canvas.renderer, scaleX, scaleY) != 0 ||
         SDL_RenderSetViewport(canvas.renderer, nullptr) != 0) return;
-    width = windowSize.x;
-    height = windowSize.y;
+    width = logicalWidth;
+    height = logicalHeight;
+    windowPixels = windowSize;
     renderSize = pixels;
     tab().desiredColumn.reset();
     auto& scroll = activeSettingsScroll();
@@ -5760,6 +6063,55 @@ int App::sidebarScrollLimit()
     return std::max(0, static_cast<int>(count) * (panel == Panel::outline ? outlineRowHeight : rowHeight) - available);
 }
 
+int App::editorScrollLimit()
+{
+    return std::max(0, lineTop(document().lines.size()) - editorArea().h + 8);
+}
+
+SDL_Rect App::scrollbarTrack() const
+{
+    const auto area = editorArea();
+    if (!showScrollbar) return {};
+    return {width - 32, focusMode ? std::max(topHeight, area.y) : area.y, 32,
+            focusMode ? std::max(0, area.y + area.h - topHeight) : area.h};
+}
+
+SDL_Rect App::scrollbarThumb(SDL_Rect track, int limit) const
+{
+    const int thumbHeight = std::clamp(
+        static_cast<int>(track.h * (editorArea().h / (editorArea().h + static_cast<double>(limit)))),
+        std::min(48, track.h), track.h);
+    const int offset = static_cast<int>(std::lround((track.h - thumbHeight) *
+        (std::clamp(tab().scrollY, 0, limit) / static_cast<double>(limit))));
+    return {track.x, track.y + offset, track.w, thumbHeight};
+}
+
+bool App::startScrollbarDrag()
+{
+    const auto track = scrollbarTrack();
+    if (!hit(track)) return false;
+    const int limit = editorScrollLimit();
+    if (!limit) return false;
+
+    const auto thumb = scrollbarThumb(track, limit);
+    scrollbarGrab = hit(thumb) ? mouseY - thumb.y : thumb.h / 2;
+    dragScrollbar();
+    return true;
+}
+
+void App::dragScrollbar()
+{
+    const auto track = scrollbarTrack();
+    const int limit = editorScrollLimit();
+    if (!limit || SDL_RectEmpty(&track)) return;
+    const int travel = track.h - scrollbarThumb(track, limit).h;
+    if (travel > 0) {
+        const int offset = std::clamp(mouseY - track.y - *scrollbarGrab, 0, travel);
+        tab().scrollY = static_cast<int>(std::lround(limit * (offset / static_cast<double>(travel))));
+    }
+    revealCursor = false;
+}
+
 void App::scrollBy(ScrollArea area, int y)
 {
     switch (area) {
@@ -5768,7 +6120,7 @@ void App::scrollBy(ScrollArea area, int y)
         break;
     case ScrollArea::editor:
         if (y != 0) {
-            const int limit = std::max(0, lineTop(document().lines.size()) - editorArea().h + 8);
+            const int limit = editorScrollLimit();
             tab().scrollY = std::clamp(tab().scrollY + y, 0, limit);
         }
         revealCursor = false;
@@ -5833,10 +6185,13 @@ void App::fingerEvent(const SDL_TouchFingerEvent& event, Clock::time_point now)
         mouseY = point.y;
         const bool overDraftReport = !removedDrafts.empty() && hit(removedDraftReportRect());
         const auto area = overDraftReport ? ScrollArea::none : scrollArea();
-        const bool canSelect = (area == ScrollArea::editor && !taskAtPointer()) ||
+        const bool onScrollbar = area == ScrollArea::editor && startScrollbarDrag();
+        const bool canSelect = (!settings && !inlineRename && !tab().referenceDoc && hit(titleNameRect())) ||
+            (area == ScrollArea::editor && !onScrollbar && !taskAtPointer()) ||
             (area == ScrollArea::sidebar && panel == Panel::files && !inlineRename &&
              mouseX < panelWidth() - 56 && fileRowAtPointer(fileRows().size()));
         touch = TouchGesture{event.touchId, event.fingerId, point, point, now, area, canSelect};
+        if (onScrollbar) touch->phase = TouchPhase::scrollbar;
         return;
     }
     if (!touch || event.touchId != touch->device || event.fingerId != touch->finger) return;
@@ -5846,6 +6201,7 @@ void App::fingerEvent(const SDL_TouchFingerEvent& event, Clock::time_point now)
         checkTouchHold(now);
         const auto phase = touch->phase;
         touch.reset();
+        if (phase == TouchPhase::scrollbar) scrollbarGrab.reset();
         if (phase == TouchPhase::pending) click(1, true);
         else if (phase == TouchPhase::selecting) touchMenu = point;
         mouseX = mouseY = -1;
@@ -5869,6 +6225,8 @@ void App::moveTouch(SDL_Point point)
     const int dy = gesture.last.y - point.y;
     if (gesture.phase == TouchPhase::selecting) {
         if (dx != 0 || dy != 0) dragSelection();
+    } else if (gesture.phase == TouchPhase::scrollbar && scrollbarGrab) {
+        dragScrollbar();
     } else if (gesture.phase == TouchPhase::scrolling) {
         scrollBy(gesture.area, dy);
     }
@@ -5879,6 +6237,11 @@ void App::checkTouchHold(Clock::time_point now)
 {
     if (!touch || touch->phase != TouchPhase::pending || !touch->canSelect ||
         now - touch->pressedAt < touchHold) return;
+    if (touch->area == ScrollArea::none) {
+        touch->phase = TouchPhase::handled;
+        startRename({{}, activeTab}, true);
+        return;
+    }
     if (touch->area == ScrollArea::sidebar) {
         touch->phase = TouchPhase::handled;
         const auto rows = fileRows();
@@ -5981,14 +6344,17 @@ void App::drawToolbar()
         canvas.fill({toolbarRect(toolbarRightStart + 3).x - 6, 13, 1, 30}, ink.border);
     }
 
-    const int titleStart = leftEnd.x + leftEnd.w + 8;
-    const int titleEnd = toolbarRect(toolbarRightStart).x - 8;
-    if (titleEnd - titleStart >= 64) {
-        const SDL_Rect region{titleStart, 0, titleEnd - titleStart, topHeight};
+    const auto region = titleRegion();
+    if (SDL_RectEmpty(&region)) return;
+    if (inlineRename && inlineRename->inTitle) {
+        drawDialogField(canvas, ink, titleRenameRect(), inlineRename->field, true, inlineRename->edited);
+    } else {
+        const auto name = titleNameRect();
+        if (!tab().referenceDoc && hit(name)) {
+            canvas.fill({name.x, name.y, name.w, name.h}, ink.hover);
+        }
         SDL_RenderSetClipRect(canvas.renderer, &region);
-        const auto filename = displayFileName(fs::u8path(tab().name()));
-        const int nameWidth = canvas.width(filename, 17);
-        canvas.text(filename, titleStart + std::max(0, (region.w - nameWidth) / 2), 21, 17, ink.text);
+        canvas.text(displayFileName(fs::u8path(tab().name())), name.x, 21, 17, ink.text);
         SDL_RenderSetClipRect(canvas.renderer, nullptr);
     }
 }
@@ -6289,7 +6655,7 @@ void App::drawDocument()
     const auto activeRow = document().rowAt(document().cursor);
     const auto offset = document().cursor - document().lines[activeRow];
     const bool checkSpelling = writingView == WritingView::spelling;
-    const int limit = std::max(0, lineTop(document().lines.size()) - area.h + 8);
+    const int limit = editorScrollLimit();
     tab().scrollY = std::clamp(tab().scrollY, 0, limit);
     if (revealCursor) {
         const auto active = layout(activeRow);
@@ -6299,12 +6665,16 @@ void App::drawDocument()
         revealCursor = false;
     }
 
+    const auto& doc = document();
     SDL_RenderSetClipRect(canvas.renderer, &area);
     auto row = hitRow(area.y);
     int top = area.y + lineTop(row) - tab().scrollY;
     for (; row < document().lines.size() && top < area.y + area.h; ++row) {
         const auto wrapped = layout(row);
-        const auto start = document().lines[row];
+        const auto start = doc.lines[row];
+        const auto& comments = doc.commentRanges[row];
+        const bool heading = mode == Mode::live && !doc.codeLines[row] &&
+                             (comments.empty() || comments.front().first != 0) && headingLevel(doc.line(row));
         auto misspelled = checkSpelling ? spellingWords(row, wrapped.spellingExcluded) : TextRanges{};
         if (!misspelled.empty()) {
             auto& dictionary = spelling();
@@ -6351,7 +6721,7 @@ void App::drawDocument()
             if (line.rule) canvas.fill({x, y + height / 2, area.w, 1}, ink.border);
             if (line.quote) canvas.fill({x, y + 3, 2, height - 6}, ink.accent);
             for (const auto& span : line.spans) {
-                const auto shade = span.tone == Tone::text ? ink.text
+                const auto shade = span.tone == Tone::text ? (heading ? ink.heading : ink.text)
                                  : span.tone == Tone::accent ? ink.accent : ink.muted;
                 line.canvas.text(span.visible(), x + span.left, textY, line.size, shade, span.style);
             }
@@ -6371,7 +6741,7 @@ void App::drawDocument()
                 const auto icon = box.checked ? PhosphorIcons::Icon::checkCircle : PhosphorIcons::Icon::circle;
                 canvas.icon(icon, x + static_cast<int>(std::lround(box.centerX)), y + height / 2, ink.accent, box.size);
             }
-            if (visual == activeVisual && !searchFocused && !settings && !document().hasSelection()) {
+            if (visual == activeVisual && !searchFocused && !settings && !inlineRename && !doc.hasSelection()) {
                 const int cursorX = static_cast<int>(std::lround(line.pixel(offset)));
                 SDL_Rect caret{x + cursorX, textY + 1, 2, std::max(10, line.size + 3)};
                 canvas.fill(caret, ink.accent);
@@ -6381,6 +6751,15 @@ void App::drawDocument()
         top += wrapped.height();
     }
     SDL_RenderSetClipRect(canvas.renderer, nullptr);
+    const auto track = scrollbarTrack();
+    if (limit > 0 && !SDL_RectEmpty(&track)) {
+        const auto thumb = scrollbarThumb(track, limit);
+        const bool active = scrollbarGrab || hit(track);
+        const int thickness = active ? 12 : 8;
+        canvas.fill({track.x + (track.w - 8) / 2, track.y, 8, track.h}, ink.hover);
+        canvas.fill({thumb.x + (thumb.w - thickness) / 2, thumb.y, thickness, thumb.h},
+                    active ? ink.indicator : ink.muted);
+    }
 }
 void App::drawSearch()
 {
@@ -6645,9 +7024,9 @@ void App::drawSettings()
             }
 
 #ifdef _WIN32
-            const bool informational = row == temporarySetting;
+            const bool informational = false;
 #else
-            const bool informational = row == temporarySetting || row == fileDialogSetting;
+            const bool informational = row == fileDialogSetting || (!fullscreenAvailable && row == fullscreenSetting);
 #endif
             if (!informational && (focused || hovered)) canvas.fill(rect, ink.hover);
             const auto shade = informational ? ink.muted : row == resetColorsSetting ? ink.accent : ink.text;
@@ -6697,7 +7076,7 @@ void App::drawSettings()
         canvas.fill({popup.x + popup.w - 6, y, 3, thumb}, ink.muted);
     }
 
-    if (settingsPage == SettingsPage::editorTheme && !settingsDropdown && !colorPicker &&
+    if (settingsPage == SettingsPage::editor && !settingsDropdown && !colorPicker &&
         hit(body) && hit(fontFolderButton())) {
         constexpr std::string_view label = "Open folder for custom fonts";
         const auto button = fontFolderButton();
@@ -6843,7 +7222,7 @@ void App::draw(bool present)
             const auto& button = toolbar[i];
             const auto label = button.action == Action::mode
                 ? (mode == Mode::edit ? "Edit · Switch to Live" : "Live · Switch to Edit")
-                : shortcutTooltip(button.name, button.shortcut, button.action == Action::sidebar);
+                : shortcutTooltip(button.name, button.shortcut, i < toolbarRightStart && button.action != Action::search);
             const int popupWidth = canvas.width(label, 15) + 22;
             const int left = std::clamp(rect.x, 6, std::max(6, width - popupWidth - 6));
             canvas.fill({left, topHeight + 4, popupWidth, 29}, ink.hover);
@@ -6958,7 +7337,8 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                     if (touch || event.motion.which == SDL_TOUCH_MOUSEID) break;
                     mouseX = event.motion.x;
                     mouseY = event.motion.y;
-                    if (dragging) dragSelection();
+                    if (scrollbarGrab) dragScrollbar();
+                    else if (dragging) dragSelection();
                     if (textCursor) {
                         const bool overSearch = sidebarVisible() && panel == Panel::search && hit(searchField());
                         const auto modifiers = SDL_GetModState();
@@ -6979,6 +7359,10 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                 case SDL_MOUSEBUTTONUP:
                     if (touch || event.button.which == SDL_TOUCH_MOUSEID) break;
                     if (event.button.button == SDL_BUTTON_LEFT) {
+                        if (scrollbarGrab) {
+                            mouseY = event.button.y;
+                            dragScrollbar();
+                        }
                         if (dragging && (mouseX != event.button.x || mouseY != event.button.y)) {
                             mouseX = event.button.x;
                             mouseY = event.button.y;
@@ -7072,6 +7456,11 @@ int run(int argc, char* argv[])
     // its inline system keyboard when text input is started.
     SDL_StopTextInput();
     SDL_EventState(SDL_TEXTINPUT, SDL_ENABLE);
+    // Feed the gesture and dialog handlers from libnx without duplicate SDL events.
+    hidInitializeTouchScreen();
+    SDL_EventState(SDL_FINGERDOWN, SDL_IGNORE);
+    SDL_EventState(SDL_FINGERMOTION, SDL_IGNORE);
+    SDL_EventState(SDL_FINGERUP, SDL_IGNORE);
 #else
     SDL_StartTextInput();
 #endif

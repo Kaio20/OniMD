@@ -109,7 +109,8 @@ Palette makePalette(const ThemeColors& colors)
         bg, top, panel, mix(bg, surfaceInk, 0.18), mix(bg, surfaceInk, 0.10),
         mix(bg, surfaceInk, 0.17), fg, muted, accent, selection,
         legible(mix(highlight, shade, 0.30), bg, panel, 4.5),
-        mix(bg, highlight, 0.13), legible(highlight, bg, selection, 3.0)
+        mix(bg, highlight, 0.13), legible(highlight, bg, selection, 3.0),
+        legible(mix(fg, highlight, 0.20), bg, selection, 4.5)
     };
 }
 

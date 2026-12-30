@@ -13,7 +13,7 @@
 
 struct Document {
     using Position = std::size_t;
-    enum class EditGroup { separate, typing, backspace, deleteForward };
+    enum class EditGroup { separate, typing, backspace, deleteForward, markdownWrap };
     struct Statistics {
         Position characters = 0;
         Position words = 0;
@@ -78,6 +78,7 @@ struct Document {
                    EditGroup group = EditGroup::separate);
     void erase(Position begin, Position end, EditGroup group = EditGroup::separate);
     void insertMarkdownPair(Position at, char marker, Position typed);
+    bool wrapSelectionWithMarkdown(std::string_view input);
     std::optional<std::pair<Position, Position>> markdownPairDeletion(Position caret, bool backwards) const;
     void finishEditGroup();
     void undo();
@@ -87,6 +88,8 @@ struct Document {
 private:
     mutable std::optional<Statistics> cachedStatistics;
     EditGroup lastGroup = EditGroup::separate;
+    Position markdownWrapTyped = 0;
+    char markdownWrapMarker = '\0';
     std::chrono::steady_clock::time_point lastGroupedEdit{};
     LineChange lastLineChange;
     struct MarkdownState {

@@ -4,13 +4,15 @@
 
 Customize the logo with the editable [v3 OniMD.svg](Meine%20Designs/v3%20OniMD.svg) file.
 
-OniMD starts in Live by default and restores the last editor mode, zoom, and sidebar layout on restart. Live reveals heading, quote, list, bold, italic, and link syntax when the caret is next to or inside the marker or in the adjacent spaces. Moving the caret into a link destination keeps it visible for editing. Edit shows the Markdown source throughout the document. Text wraps automatically in Edit and Live. Enter a value from 320 to 2400 px under **Settings → Editor Theme → Editor width**. New installations start in Full width. The adjacent alignment icon switches between Full width and the saved pixel width, which defaults to 960 px. New installations start at 80% editor zoom. The toolbar uses [Phosphor Regular icons](https://phosphoricons.com/).
+## Obsidian-inspired editing
 
-The Outline footer shows words first and characters second. Character totals include spaces and line breaks. Hide the footer under **Settings → Editor Theme**.
+OniMD opens in Live and remembers the editor mode, zoom, and sidebar layout. Live renders Markdown as you write. Move the caret inside formatted text or into the whitespace next to it to see both delimiters. Moving into the source prefix of a heading, quote or list reveals its marker. Edit shows the Markdown source throughout the document. Text wraps automatically in Edit and Live. Enter a value from 320 to 2400 px under **Settings → Editor → Editor width**. New installations start in Full width. The adjacent alignment icon switches between Full width and the saved pixel width, which defaults to 960 px. New installations start at 80% editor zoom. The toolbar uses [Phosphor Regular icons](https://phosphoricons.com/).
 
-The sidebar tools are on the left. Click the active sidebar tool again to collapse the sidebar. The right side has the Edit/Live toggle, zoom, Undo, Redo and the OniMD and Settings menus. Press Ctrl+F or click Find. The sidebar lists matches in the current document with line numbers and a short excerpt. Click a result to select it in the editor. Enter and Shift+Enter move between results while the search field has focus. F3 and Shift+F3 also work from the editor.
+The Outline footer shows words first and characters second. Character totals include spaces and line breaks. Toggle the footer with **Settings → Editor → Count words and characters**.
 
-Click a formatting item at the end of a line to apply it to the text already there. Headings, lists, tasks and quotes put their markers at the beginning of the line. Inline formatting wraps the existing text or the selected text.
+Use **Ctrl+Q** to toggle the sidebar. **Ctrl+W**, **Ctrl+E**, **Ctrl+R**, and **Ctrl+T** toggle Files, Outline, Formatting, and Writing suggestions. Click the active sidebar tool again to collapse the sidebar. The right side has the Edit/Live toggle, zoom, Undo, Redo and the OniMD and Settings menus. Press Ctrl+F or click Find. The sidebar lists matches in the current document with line numbers and a short excerpt. Click a result to select it in the editor. Enter and Shift+Enter move between results while the search field has focus. F3 and Shift+F3 also work from the editor.
+
+Click a formatting item at the end of a line to apply it to the text already there. Headings, lists, tasks and quotes put their markers at the beginning of the line. Inline formatting wraps the existing text or the selected text. You can also select text and type the Markdown delimiter directly. For example, type `*` for italic, `**` for bold, `=` for a highlight, or `~` for strikethrough. Backticks wrap inline code, `%` wraps an Obsidian comment, and typing `[[` wraps a note title as a wiki link. Repeated presses can extend the delimiter and undo restores the original selection in one step.
 
 Open **Writing suggestions** with the chat icon. **Completion** stays above the **Synonyms**, **Translation**, and **Spelling** buttons. Click the completion or press Tab to insert it. For the suggestions below, click a result or use Shift+Tab to highlight one and release Shift to apply it.
 
@@ -20,7 +22,7 @@ The books button opens **Dictionary Folder**. A custom folder can contain `de.ts
 
 ## Touch
 
-Tap toolbar buttons, file rows or Live checkboxes to activate them. Swipe the editor, sidebar or Settings to scroll. Touch and hold a word to select it, then use the touch menu to cut, copy, paste or select all.
+Tap toolbar buttons, file rows or Live checkboxes to activate them. Swipe the editor, sidebar or Settings to scroll. You can also drag the editor scrollbar or tap its track to jump. Touch and hold a word to select it, then use the touch menu to cut, copy, paste or select all. Under **Settings → Editor**, toggle **Editor scrollbar** or change **UI scale** between 100% and 125%. Switch starts at 125%, and desktop starts at 100%. Change the document text size independently with the toolbar buttons, Ctrl+Plus / Ctrl+Minus, or Ctrl+mouse wheel.
 
 ## Lists and tasks
 
@@ -34,13 +36,13 @@ Live supports `==highlights==`, `%%comments%%`, tasks and local note links such 
 
 ## Documents
 
-The Files sidebar shows open documents in a shade of the highlight color, with a stronger highlight for the current document. Closed files in the history have no colored background. Use New Document at the top to choose a save location first. The plus below the list creates an untitled draft in memory. Press F2, double-click the active name, or touch and hold a file row to edit its name directly in the sidebar. Enter applies it and Esc cancels. An × closes an open document or removes a closed entry from the list. Ctrl+Tab switches between open documents. Turn off File history under **Settings → Files & recovery** to show only open documents.
+By default the Files sidebar lists open documents. The current document has a stronger highlight. Closed files in the history have no colored background. Use New Document at the top to choose a save location first. The plus below the list creates an untitled draft in memory. Double-click the document title in the top bar or touch and hold it to rename the active document there. In Files, press F2, double-click the active row, or touch and hold a file row to edit its name in the sidebar. Enter applies it and Esc cancels. An × closes an open document or removes a closed entry from the list. Ctrl+Tab switches between open documents. Use **Sidebar files** under **Settings → Files & recovery** to show file history.
 
-The stack-minus button at the right of the file toolbar clears closed entries from history. A row’s × removes that entry from history or closes its open tab. Markdown names appear without their extension. Renaming a Markdown file keeps its extension on disk.
+The stack-minus button at the right of the file toolbar opens **Clear closed history**. Use **Include temporary drafts** to also clear recovery entries and schedule their deletion. The dialog keeps temporary drafts by default. A row’s × removes that entry from history or closes its open tab. Markdown names appear without their extension. Renaming a Markdown file keeps its extension on disk.
 
-Use the Open button or Ctrl+O to choose a file or a folder in OniMD’s file browser. Click the address field or press Ctrl+L to enter a path. Press Enter or click the Return icon next to the address to go there. Ctrl+Z works in the address and filename fields. The editor and dialog fields group continuous typing and deletion into single undo steps. A folder adds its Markdown files, including those in subfolders, to history. You can also drop files or folders onto the window. Ctrl+S saves, Ctrl+Shift+S opens Save As, Ctrl+W closes the active tab, and Ctrl+Shift+W closes all tabs. On Windows, **Settings → Files & recovery → File dialogs** switches between the native system dialogs and OniMD’s browser. Other platforms use OniMD’s browser. The browser has an address bar, folder navigation, an editable filename field, and a Markdown and text filter. Use the folder-plus button to create a folder while saving. The default documents folder is `Documents/OniMD`; set `ONIMD_DOCUMENTS` to choose another folder. OniMD continues to use existing TacoMD folders for documents, settings, file history, and recovery drafts. The previous `TACOMD_DOCUMENTS` variable still works when `ONIMD_DOCUMENTS` is unset.
+Use the Open button or Ctrl+O to choose a file or a folder in OniMD’s file browser. Click the address field or press Ctrl+L to enter a path. Press Enter or click the Return icon next to the address to go there. Ctrl+Z works in the address and filename fields. The editor and dialog fields group continuous typing and deletion into single undo steps. Selecting a folder adds its Markdown files, including those in subfolders, to file history. Use **Sidebar files** to see those entries. You can also drop files or folders onto the window. Ctrl+S saves, Ctrl+Shift+S opens Save As, Ctrl+F4 closes the active tab, and Ctrl+Shift+W closes all tabs. On macOS, Command+W also closes the active tab. OniMD’s file explorer is the default. On Windows, **Settings → Files & recovery → File dialog** can switch to the system dialogs. The browser has an address bar, folder navigation, an editable filename field, and a Markdown and text filter. Use the folder-plus button to create a folder while saving. The default documents folder is `Documents/OniMD`; set `ONIMD_DOCUMENTS` to choose another folder. OniMD continues to use existing TacoMD folders for documents, settings, file history, and recovery drafts. The previous `TACOMD_DOCUMENTS` variable still works when `ONIMD_DOCUMENTS` is unset.
 
-OniMD writes a local recovery copy five minutes after the first unsaved edit and updates it at the configured autosave interval. Recovery copies are marked Temporary and live in OniMD’s private Temporary folder. On Windows this folder is under Local AppData. Save chooses a permanent location for a draft. Closing a tab, closing all tabs, or closing the window writes the latest unsaved text as a temporary draft without a confirmation dialog. Reopen drafts from the Files sidebar. If a draft cannot be saved, OniMD keeps the document open and shows a status message. Once a document has been explicitly saved in the current session, autosave writes to that file and keeps its previous version as a `.bak` file.
+OniMD writes a local recovery copy five minutes after the first unsaved edit and updates it at the configured autosave interval. Recovery copies are marked Temporary and live in OniMD’s private Temporary folder. On Windows this folder is under Local AppData. Save chooses a permanent location for a draft. Closing a tab, closing all tabs, or closing the window writes the latest unsaved text as a temporary draft without a confirmation dialog. To reopen a temporary draft, enable **Show file history** under **Settings → Files & recovery → Sidebar files** and select the draft in the Files sidebar. If a draft cannot be saved, OniMD keeps the document open and shows a status message. Once a document has been explicitly saved in the current session, autosave writes to that file and keeps its previous version as a `.bak` file.
 
 Removing a temporary draft from history hides it immediately and schedules deletion after the autosave interval plus ten seconds. Clear closed history lists the affected temporary drafts and their deletion status. With After typing selected, the delay is thirteen seconds. Ctrl+Z can restore an entry before the temporary copy expires. If OniMD is closed when the delay expires, it cleans up on the next launch. Clearing history leaves permanent files on disk.
 
@@ -48,17 +50,17 @@ Removing a temporary draft from history hides it immediately and schedules delet
 
 On the first launch with a new profile, OniMD opens **Welcome.md**. Reopen it with **Onigiri → Welcome** beside Settings. The same menu contains Focus mode, Fullscreen, Shortcuts, and Credits & license. The Credits & license document links to the GitHub repository. Editing a built-in document creates a temporary copy on the first change. Reopen the copy from the Files sidebar or use the Onigiri menu to open the original.
 
-Settings groups controls under **Editor Theme** and **Files & recovery**. Tap a group to open it and use the back arrow to return.
+Open **Settings → Theme** for the theme preset, colors, and **Reset colors**. **Settings → Editor** contains the writing and interface controls. **Files & recovery** contains the file and recovery controls.
 
 ## Themes
 
 The Theme dropdown offers Automatic, Light, Dark, Catppuccin Latte with pink, Solarized Light with green, Gacki, and Custom. Automatic follows the app appearance preference on Windows and macOS. On Linux it uses `GTK_THEME` when available.
 
-Edit Background, Text or Highlight with a hex value or open the picker using the swatch. All builds use OniMD's color grid with touch, arrow keys and SDL controller directional buttons. Valid hex values preview live, and applying a change switches to Custom. The editor uses the selected text color directly, and the toolbar uses the selected background color.
+Edit Background, Text or Highlight with a hex value or open the picker using the swatch. All builds use OniMD's color grid with touch, arrow keys and SDL controller directional buttons. Valid hex values preview live, and applying a change switches to Custom. The toolbar uses the selected background color. Live headings blend a little of the highlight color into the text color.
 
 ## Fonts
 
-Choose **Settings → Editor Theme → Editor font** to switch between Inter, Noto Sans, Roboto Mono, IBM Plex Sans, Roboto, Playwrite England Joined, ABeeZee, and Neuton. Inter is the default editor font. OniMD remembers your selection, and all eight fonts work offline. The app interface uses Noto Sans.
+Choose **Settings → Editor → Editor font** to switch between Inter, Noto Sans, Roboto Mono, IBM Plex Sans, Roboto, Playwrite England Joined, ABeeZee, and Neuton. Inter is the default editor font. **Heading weight** switches Live headings between Regular and Bold at the same size. OniMD remembers your selection, and all eight fonts work offline. The app interface uses Noto Sans.
 
 Click the folder icon beside **Editor font** and copy your `.ttf` or `.otf` files into the folder that opens. Open the font list again to select them. On a new Windows installation, the folder is `%APPDATA%\OniMD\fonts`.
 
@@ -66,7 +68,7 @@ Emoji and other symbols outside the editor font are drawn from a system symbol f
 
 ## Focus mode
 
-Press F10 or choose **Enter focus mode** in the OniMD menu to hide the main toolbar and sidebar. Press F11 or use the fullscreen action in the same menu to toggle fullscreen. The Onigiri and Settings buttons remain in the upper-right corner. Choose Exit focus mode or press Esc to restore the previous layout.
+Press F10 or choose **Enter focus mode** in the OniMD menu to hide the main toolbar and sidebar. On desktop, press F11 or use the fullscreen action in the same menu. On Switch, the menu shows F11 as unavailable. The Onigiri and Settings buttons remain in the upper-right corner. Choose Exit focus mode or press Esc to restore the previous layout.
 
 ## Build
 
@@ -74,7 +76,9 @@ Press F10 or choose **Enter focus mode** in the OniMD menu to hide the main tool
 
 The Switch build runs as Homebrew on the first-generation Switch. For direct Logitech K380 (Y-R0056) input it uses the KeyboardTaco HCI module and MissionControl 0.16.2 on the supported Horizon 21.1.0 / Atmosphère 1.12.2 emuMMC. Use the KeyboardTaco source version that supports refreshing the input address while the module is running.
 
-Copy `OniMD.nro` into `/switch/OniMD/`. If you need MissionControl, extract its official 0.16.2 archive into `/switch/KeyboardTaco/missioncontrol/`. Open **Onigiri → Keyboard** with touch, or press **+** and use the D-pad and **A**. If the HCI module is missing or needs an update, choose **Set up KeyboardTaco**, review the Hekate entry, then restart into that entry.
+Copy `OniMD.nro` into `/switch/OniMD/` and `KeyboardTacoClassic.nro` into `/switch/KeyboardTaco/` to see both branded entries in hbmenu. If you have the Switch ZIP, extract its `switch` folder to the SD card root. For quick access, highlight OniMD in hbmenu and press **X** to favorite it. You can also choose **Onigiri → Homebrew Menu favorites → Add favorite** inside OniMD. [Homebrew Menu favorite format](https://github.com/switchbrew/nx-hbmenu/blob/master/common/menu-entry.c)
+
+If you need MissionControl, extract its official 0.16.2 archive into `/switch/KeyboardTaco/missioncontrol/`. Open **Onigiri → Keyboard** with touch, or press **+** and use the D-pad and **A**. If the HCI module is missing or needs an update, choose **Set up KeyboardTaco**, review the Hekate entry, then restart into that entry.
 
 For a new K380, choose **Pair a keyboard**, hold a numbered button until it flashes, and select the keyboard. Follow the on-screen pairing prompt. The dialog closes when input is ready. OniMD remembers the address and tries to reconnect at startup and when it returns to the foreground. **Connect** in the dialog retries the saved connection. **Enter Bluetooth address** is available if discovery does not list the keyboard. Direct K380 input uses German QWERTZ.
 
@@ -87,6 +91,8 @@ To build the NRO, install devkitA64, libnx, Switch tools, `switch-sdl2` and `swi
 The result is `build/switch/OniMD.nro`. Fonts, dictionaries, and the optional setup payload are bundled. OniMD stores its files in `/switch/OniMD/`. A build without an embedded KIP can use a module installed separately.
 
 ### Desktop
+
+On Windows x64, run the `OniMD-…-windows-x64-setup.exe` release asset for a per-user installation with a Start menu entry and an uninstall option in Windows Settings. The Windows ZIP is also available for portable use.
 
 Run `build.ps1` in PowerShell 7 (`pwsh`) on the target operating system. The default is Windows Debug, which opens OniMD after a successful build.
 
@@ -108,11 +114,11 @@ From PowerShell 7.2 or newer on Windows, run:
 .\release.ps1 -Version v0.1.0
 ```
 
-The script builds Windows x64, Linux x86_64 and Nintendo Switch in Release mode and saves the ZIP, TAR.GZ and NRO under `build/release/v0.1.0/`. Use `-Platform Windows`, `-Platform Linux` or `-Platform Switch` to build an individual package. Linux and Switch also support running the script from Linux.
+The script builds Windows x64, Linux x86_64 and Nintendo Switch in Release mode and saves the Windows installer and portable ZIP, Linux TAR.GZ, and Switch NRO under `build/release/v0.1.0/`. Use `-Platform Windows`, `-Platform Linux` or `-Platform Switch` to build an individual package. Linux and Switch also support running the script from Linux.
 
-- **Windows:** Use the existing `.tools` layout, set `ONIMD_WINDOWS_TOOLS` to another directory with that layout, or configure the desktop dependencies from the previous section.
+- **Windows** uses the existing `.tools` layout, `ONIMD_WINDOWS_TOOLS`, or the system build dependencies from the previous section. Install NSIS 3 or set `ONIMD_MAKENSIS` to the path to `makensis.exe`. [NSIS downloads](https://nsis.sourceforge.io/Download/)
 - **Linux:** Use a native Linux x86_64 shell or a WSL x86_64 distribution. On Ubuntu install `g++ cmake ninja-build libsdl2-dev libsdl2-ttf-dev`. Use `-WslDistribution Ubuntu-24.04` to select a specific WSL distribution. At runtime the archive uses the system SDL2 and SDL2_ttf libraries. On Ubuntu these are provided by `libsdl2-2.0-0` and `libsdl2-ttf-2.0-0`.
-- **Switch:** Install the devkitPro packages above and keep the compatible KeyboardTaco checkout beside OniMD, or pass `-KeyboardTacoSources`. If starting with an unmodified KeyboardTaco v0.4.2 checkout, apply `tools/keyboard-taco-v0.4.2-client.patch` to that checkout for the required client APIs. Use `-DevkitPro` or `-DevkitA64` for custom SDK paths. Pass `-KeyboardTacoKip` to embed a compatible setup payload.
+- **Switch:** Install the devkitPro packages above and keep the compatible KeyboardTaco checkout beside OniMD, or pass `-KeyboardTacoSources`. If starting with an unmodified KeyboardTaco v0.4.2 checkout, apply `tools/keyboard-taco-v0.4.2-client.patch` to that checkout for the required client APIs. Use `-DevkitPro` or `-DevkitA64` for custom SDK paths. Pass `-KeyboardTacoKip` to embed a compatible setup payload. Pass `-KeyboardTacoNro` with a branded `KeyboardTacoClassic.nro` to also create the Switch ZIP containing both apps.
 
 For a new GitHub release, push the source commit and its version tag, sign in with `gh auth login`, and run:
 
@@ -120,4 +126,4 @@ For a new GitHub release, push the source commit and its version tag, sign in wi
 .\release.ps1 -Version v0.1.0 -Publish
 ```
 
-The command publishes all three packages under the matching tag in `Kaio20/OniMD`. Use `-NotesFile` for custom release notes. The **Build release packages** workflow can also build Linux and Switch artifacts on demand.
+The command publishes the packages under the matching tag in `Kaio20/OniMD`. Use `-NotesFile` for custom release notes. The **Build release packages** workflow can also build Linux and Switch artifacts on demand.

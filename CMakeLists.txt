@@ -99,11 +99,12 @@ if(ONIMD_SWITCH)
     set(asset_directory "${CMAKE_CURRENT_BINARY_DIR}/romfs")
     find_program(nacptool nacptool HINTS "$ENV{DEVKITPRO}/tools/bin" REQUIRED NO_CMAKE_FIND_ROOT_PATH)
     find_program(elf2nro elf2nro HINTS "$ENV{DEVKITPRO}/tools/bin" REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+    set(hbmenu_icon "${CMAKE_CURRENT_SOURCE_DIR}/assets/onimd-hbmenu.jpg")
     add_custom_target(OniMD_nro ALL
         COMMAND "${nacptool}" --create "OniMD" "TacoMD" "${ONIMD_SWITCH_VERSION}" OniMD.nacp
-        COMMAND "${elf2nro}" "$<TARGET_FILE:OniMD>" OniMD.nro --nacp=OniMD.nacp "--romfsdir=${asset_directory}"
+        COMMAND "${elf2nro}" "$<TARGET_FILE:OniMD>" OniMD.nro --nacp=OniMD.nacp "--icon=${hbmenu_icon}" "--romfsdir=${asset_directory}"
         BYPRODUCTS OniMD.nro OniMD.nacp
-        DEPENDS OniMD VERBATIM)
+        DEPENDS OniMD "${hbmenu_icon}" VERBATIM)
 else()
     target_link_libraries(OniMD PRIVATE SDL2::SDL2 SDL2_ttf::SDL2_ttf onimd_hunspell)
     set(asset_directory "$<TARGET_FILE_DIR:OniMD>")
@@ -119,7 +120,11 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/onimd_window_icon.hpp"
 target_include_directories(OniMD PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 # Keep the bundled reference tabs available without a working directory or a network connection.
-set(welcome_markdown "${CMAKE_CURRENT_SOURCE_DIR}/docs/Welcome.md")
+if(ONIMD_SWITCH)
+    set(welcome_markdown "${CMAKE_CURRENT_SOURCE_DIR}/docs/Welcome-Switch.md")
+else()
+    set(welcome_markdown "${CMAKE_CURRENT_SOURCE_DIR}/docs/Welcome.md")
+endif()
 set(shortcuts_markdown "${CMAKE_CURRENT_SOURCE_DIR}/docs/Shortcuts.md")
 set(credits_markdown "${CMAKE_CURRENT_SOURCE_DIR}/docs/Credits.md")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${welcome_markdown}" "${shortcuts_markdown}" "${credits_markdown}")

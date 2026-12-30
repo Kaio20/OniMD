@@ -10,6 +10,7 @@ param(
     [string]$DevkitA64,
     [string]$KeyboardTacoSources,
     [string]$KeyboardTacoKip,
+    [string]$KeyboardTacoNro,
     [switch]$Publish,
     [string]$NotesFile
 )
@@ -58,6 +59,10 @@ try {
                     -BuildDirectory (Join-Path $workDirectory 'windows') -InstallDirectory $package
                 $asset = Join-Path $workDirectory "OniMD-$Version-windows-x64.zip"
                 Compress-Archive -LiteralPath $package -DestinationPath $asset
+                $installer = Join-Path $workDirectory "OniMD-$Version-windows-x64-setup.exe"
+                & (Join-Path $PSScriptRoot 'tools/build-windows-installer.ps1') -PackageDirectory $package `
+                    -OutputFile $installer -Version $Version.Substring(1)
+                $assets += $installer
             }
             'Linux' {
                 $asset = Join-Path $workDirectory "OniMD-$Version-linux-x86_64.tar.gz"
@@ -82,12 +87,25 @@ try {
                 & (Join-Path $PSScriptRoot 'build-switch.ps1') @switchArgs
                 $asset = Join-Path $workDirectory "OniMD-$Version-switch.nro"
                 Copy-Item -LiteralPath (Join-Path $switchArgs.BuildDirectory 'OniMD.nro') -Destination $asset
+                if ($KeyboardTacoNro) {
+                    $sd = Join-Path $workDirectory 'sd-card/switch'
+                    $oniFolder = Join-Path $sd 'OniMD'
+                    $keyboardFolder = Join-Path $sd 'KeyboardTaco'
+                    $null = New-Item -ItemType Directory -Path $oniFolder, $keyboardFolder -Force
+                    Copy-Item -LiteralPath $asset -Destination (Join-Path $oniFolder 'OniMD.nro')
+                    Copy-Item -LiteralPath $KeyboardTacoNro -Destination (Join-Path $keyboardFolder 'KeyboardTacoClassic.nro')
+                    $bundle = Join-Path $workDirectory "OniMD-$Version-switch.zip"
+                    Compress-Archive -LiteralPath $sd -DestinationPath $bundle
+                    $assets += $bundle
+                }
             }
         }
-        if ((Get-Item -LiteralPath $asset).Length -le 0) { throw "Empty package: $asset" }
         $assets += $asset
     }
 
+    foreach ($asset in $assets) {
+        if ((Get-Item -LiteralPath $asset).Length -le 0) { throw "Empty package: $asset" }
+    }
     $publishedPaths = foreach ($asset in $assets) {
         $destination = Join-Path $releaseDirectory (Split-Path -Leaf $asset)
         Move-Item -LiteralPath $asset -Destination $destination -Force

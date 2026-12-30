@@ -1,6 +1,6 @@
 # Shortcuts
 
-On macOS, use Control+Q to toggle the sidebar. For the other Ctrl shortcuts below, use Command.
+On macOS, use Control for the sidebar shortcuts and Command for the other Ctrl shortcuts below.
 
 ## Files and views
 
@@ -8,14 +8,15 @@ On macOS, use Control+Q to toggle the sidebar. For the other Ctrl shortcuts belo
 - **Ctrl+O** opens the file and folder chooser.
 - **Ctrl+S** saves the active document.
 - **Ctrl+Shift+S** chooses another save location.
-- **Ctrl+W** closes the active tab.
+- **Ctrl+F4** closes the active tab. On macOS, **Command+W** also closes it.
 - **Ctrl+Shift+W** closes all tabs.
 - **Ctrl+Tab / Ctrl+Shift+Tab** switches to the next / previous tab.
-- **F2** renames the active file or the selected entry in Files.
-- **F9** toggles Minimal TopBar, also available under Settings → Editor Theme. The setting is remembered after restart.
+- **F2** renames the active file or the selected entry in Files. Double-click the top-bar title to rename it there.
+- **F9** toggles Minimal TopBar, also available under Settings → Editor. The setting is remembered after restart.
 - **F10** toggles Focus mode.
-- **F11** toggles Fullscreen.
+- **F11** toggles fullscreen on desktop. Fullscreen is disabled on Nintendo Switch.
 - **Ctrl+Q** shows or hides the sidebar.
+- **Ctrl+W / Ctrl+E / Ctrl+R / Ctrl+T** toggles Files, Outline, Formatting, or Writing suggestions, respectively.
 - **Ctrl+mouse wheel** adjusts the document text size from 60% to 400%.
 - **Ctrl+Plus / Ctrl+Minus** (also the numpad **+, -** and the keys that type
   **+ , =, -, _**) zoom the text in and out by one step.
@@ -29,7 +30,7 @@ On macOS, use Control+Q to toggle the sidebar. For the other Ctrl shortcuts belo
 - **Ctrl+C / Ctrl+X / Ctrl+V** copies, cuts, or pastes.
 - **Ctrl+Z** undoes an edit or restores a recently cleared file entry.
 - **Ctrl+Y / Ctrl+Shift+Z** redoes an edit.
-- **Ctrl+B / Ctrl+I** applies bold or italic.
+- **Ctrl+B / Ctrl+I** applies bold or italic. Typing a Markdown delimiter such as `*` or `=` wraps the selection.
 - **Arrow keys** move the cursor. Hold **Shift** to select.
 - **Ctrl+Left / Ctrl+Right** moves by word.
 - **Home / End** moves to the start / end of the line.
@@ -65,13 +66,14 @@ Completion is shown above the writing tools. Choose Spelling to see corrections 
 - **Page Up / Page Down** scrolls the file list.
 - **Backspace** goes up one folder when a text field is inactive.
 - **Enter** applies an inline rename. **Esc** cancels it.
-- **Left / Right** chooses an action in confirmation dialogs.
+- **Left / Right** chooses an action in confirmation dialogs. In **Clear closed history**, use **Up** or **Shift+Tab** to focus the draft toggle and **Space** to change it.
 - **Enter / Esc** confirms / cancels most dialogs.
 
 ## Touch and controller
 
 - Tap the **X** on a tab to close or hide it.
-- Touch and hold a file row to rename it.
+- Touch and hold a file row or the top-bar title to rename it.
+- Tap or drag the editor scrollbar to move through a document.
 - Touch and hold text to select it and show the clipboard menu.
 - In the OniMD file browser, **D-pad** navigates and **A / B**
   confirms / cancels. **Right shoulder** changes the focused field.

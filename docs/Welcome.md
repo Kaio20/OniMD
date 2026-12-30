@@ -11,14 +11,15 @@ Hello! OniMD is a free and open-source Markdown editor under the **AGPL-3.0**. F
 
 ## Make it yours
 
-- **Settings → Editor Theme** changes the theme, colors, font, and writing width.
-- **Settings → Files & recovery** controls autosave and file history. OniMD keeps temporary copies of unsaved drafts.
+- **Settings → Theme** changes the theme and colors and offers **Reset colors**.
+- **Settings → Editor** contains the font, heading weight, interface scale, scrollbar, writing width, and word and character counts.
+- **Settings → Files & recovery** contains autosave and file dialog settings. The Files sidebar shows open documents by default. Switch **Sidebar files** to **Show file history** to reopen temporary drafts.
 
 ## Keyboard shortcuts
 
 - **F10** toggles **Focus mode**. Press **Esc** to leave it.
-- **Ctrl+Q** shows or hides the **sidebar** outside Focus mode. Use **Control+Q** on macOS, too.
-- **F11** toggles fullscreen.
+- **Ctrl+Q** shows or hides the **sidebar** outside Focus mode. **Ctrl+W/E/R/T** toggles Files, Outline, Formatting, and Writing suggestions.
+- **F11** toggles fullscreen on desktop. Fullscreen is disabled on Nintendo Switch.
 - **Ctrl+N** starts a draft, **Ctrl+O** opens a file, and **Ctrl+S** saves it.
 - **Ctrl+F** finds text in the current document.
 
