@@ -1,6 +1,8 @@
 # OniMD
 
-<img src="assets/onimd-filled-background.png" alt="OniMD logo" width="96">
+<img src="assets/onimd-filled-background.png" alt="OniMD logo" width="160">
+
+Customize the logo with the editable [v3 OniMD.svg](Meine%20Designs/v3%20OniMD.svg) file.
 
 OniMD starts in Live by default and restores the last editor mode, zoom, and sidebar layout on restart. Live reveals heading, quote, list, bold, italic, and link syntax when the caret is next to or inside the marker or in the adjacent spaces. Moving the caret into a link destination keeps it visible for editing. Edit shows the Markdown source throughout the document. Text wraps automatically in Edit and Live. Enter a value from 320 to 2400 px under **Settings → Editor Theme → Editor width**. The centered writing column defaults to 960 px. The adjacent alignment icon switches between Full width and the saved pixel width. New installations start at 80% editor zoom. The toolbar uses [Phosphor Regular icons](https://phosphoricons.com/).
 
