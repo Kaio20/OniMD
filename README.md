@@ -2,7 +2,7 @@
 
 <img src="assets/onimd-filled-background.png" alt="OniMD logo" width="96">
 
-OniMD starts in Live by default and restores the last editor mode, zoom, and sidebar layout on restart. Live reveals heading, quote, list, bold, italic, and link syntax when the caret is next to or inside the marker or in the adjacent spaces. Moving the caret into a link destination keeps it visible for editing. Edit shows the Markdown source throughout the document. Text wraps automatically in Edit and Live. Enter a value from 320 to 2400 px under **Settings → Editor Theme → Editor width**. The centered writing column defaults to 960 px. The adjacent alignment icon switches between Full width and the saved pixel width. New installations start at 80% editor zoom. The toolbar uses [Phosphor Regular icons](https://phosphoricons.com/).
+OniMD starts in Live by default and restores the last editor mode, zoom, and sidebar layout on restart. Live reveals heading, quote, list, bold, italic, and link syntax when the caret is next to or inside the marker or in the adjacent spaces. Moving the caret into a link destination keeps it visible for editing. Edit shows the Markdown source throughout the document. Text wraps automatically in Edit and Live. Enter a value from 320 to 2400 px under **Settings → Editor Theme → Editor width**. New installations start in Full width. The adjacent alignment icon switches between Full width and the saved pixel width, which defaults to 960 px. New installations start at 80% editor zoom. The toolbar uses [Phosphor Regular icons](https://phosphoricons.com/).
 
 The Outline footer shows words first and characters second. Character totals include spaces and line breaks. Hide the footer under **Settings → Editor Theme**.
 
@@ -44,7 +44,7 @@ Removing a temporary draft from history hides it immediately and schedules delet
 
 ## Help
 
-The Onigiri button beside Settings opens the **OniMD** menu. It contains Focus mode, Fullscreen, Shortcuts, and Credits & license. The Credits & license document links to the GitHub repository.
+On the first launch with a new profile, OniMD opens **Welcome.md**. Reopen it with **Onigiri → Welcome** beside Settings. The same menu contains Focus mode, Fullscreen, Shortcuts, and Credits & license. The Credits & license document links to the GitHub repository. Editing a built-in document creates a temporary copy on the first change. Reopen the copy from the Files sidebar or use the Onigiri menu to open the original.
 
 Settings groups controls under **Editor Theme** and **Files & recovery**. Tap a group to open it and use the back arrow to return.
 
@@ -56,7 +56,9 @@ Edit Background, Text or Highlight with a hex value or open the picker using the
 
 ## Fonts
 
-Choose **Settings → Editor Theme → Editor font** to switch between Noto Sans, Roboto Mono, IBM Plex Sans, Roboto, Playwrite England Joined, ABeeZee, and Neuton. The choice is saved between sessions. Noto Sans is the default editor font and the font used for the app interface. All seven fonts work offline.
+Choose **Settings → Editor Theme → Editor font** to switch between Inter, Noto Sans, Roboto Mono, IBM Plex Sans, Roboto, Playwrite England Joined, ABeeZee, and Neuton. Inter is the default editor font. OniMD remembers your selection, and all eight fonts work offline. The app interface uses Noto Sans.
+
+Click the folder icon beside **Editor font** and copy your `.ttf` or `.otf` files into the folder that opens. Open the font list again to select them. On a new Windows installation, the folder is `%APPDATA%\OniMD\fonts`.
 
 Emoji and other symbols outside the editor font are drawn from a system symbol font, such as Segoe UI Emoji on Windows, Apple Color Emoji on macOS, or a Noto Emoji font on Linux. That font is opened the first time a document needs it, never at startup, so the editor stays light. Any system that has no symbol font left falls back to a small box with the code point, so a character is never an empty gap. To carry emoji on such a system, drop an `emoji.ttf` next to the fonts beside the executable and it is used first.
 
@@ -65,6 +67,24 @@ Emoji and other symbols outside the editor font are drawn from a system symbol f
 Press F10 or choose **Enter focus mode** in the OniMD menu to hide the main toolbar and sidebar. Press F11 or use the fullscreen action in the same menu to toggle fullscreen. The Onigiri and Settings buttons remain in the upper-right corner. Choose Exit focus mode or press Esc to restore the previous layout.
 
 ## Build
+
+### Nintendo Switch
+
+The Switch build runs as Homebrew on the first-generation Switch. For direct Logitech K380 (Y-R0056) input it uses the KeyboardTaco HCI module and MissionControl 0.16.2 on the supported Horizon 21.1.0 / Atmosphère 1.12.2 emuMMC. Use the KeyboardTaco source version that supports refreshing the input address while the module is running.
+
+Copy `OniMD.nro` into `/switch/OniMD/`. If you need MissionControl, extract its official 0.16.2 archive into `/switch/KeyboardTaco/missioncontrol/`. Open **Onigiri → Keyboard** with touch, or press **+** and use the D-pad and **A**. If the HCI module is missing or needs an update, choose **Set up KeyboardTaco**, review the Hekate entry, then restart into that entry.
+
+For a new K380, choose **Pair a keyboard**, hold a numbered button until it flashes, and select the keyboard. Follow the on-screen pairing prompt. The dialog closes when input is ready. OniMD remembers the address and tries to reconnect at startup and when it returns to the foreground. **Connect** in the dialog retries the saved connection. **Enter Bluetooth address** is available if discovery does not list the keyboard. Direct K380 input uses German QWERTZ.
+
+To build the NRO, install devkitA64, libnx, Switch tools, `switch-sdl2` and `switch-sdl2_ttf` with their dependencies, plus CMake and Ninja. Build the module from the accompanying KeyboardTaco checkout, then pass the new KIP when building OniMD so the on-console setup can install it.
+
+```powershell
+.\build-switch.ps1 -KeyboardTacoSources ..\KeyboardTaco -KeyboardTacoKip ..\KeyboardTaco\build\release\payload\k380-hci.kip
+```
+
+The result is `build/switch/OniMD.nro`. Fonts, dictionaries, and the optional setup payload are bundled. OniMD stores its files in `/switch/OniMD/`. A build without an embedded KIP can use a module installed separately.
+
+### Desktop
 
 Run `build.ps1` in PowerShell 7 (`pwsh`) on the target operating system. The default is Windows Debug, which opens OniMD after a successful build.
 
@@ -75,3 +95,27 @@ Run `build.ps1` in PowerShell 7 (`pwsh`) on the target operating system. The def
 | macOS | `./build.ps1 -OS macOS` | `build/macos/OniMD` |
 
 Add `-Configuration Release` for a release build. Windows uses the portable toolchain in `.tools` and places the SDL DLLs beside the executable. A system build needs a C++17 compiler, CMake 3.21 or newer, Ninja, SDL2 and SDL2_ttf development packages. Put CMake and Ninja on `PATH` and use `CMAKE_PREFIX_PATH` for dependencies installed in a custom location. You can pass a TTF or OTF path as a launch argument to override the editor font for that session.
+
+
+
+### Local release packages
+
+From PowerShell 7.2 or newer on Windows, run:
+
+```powershell
+.\release.ps1 -Version v0.1.0
+```
+
+The script builds Windows x64, Linux x86_64 and Nintendo Switch in Release mode and saves the ZIP, TAR.GZ and NRO under `build/release/v0.1.0/`. Use `-Platform Windows`, `-Platform Linux` or `-Platform Switch` to build an individual package. Linux and Switch also support running the script from Linux.
+
+- **Windows:** Use the existing `.tools` layout, set `ONIMD_WINDOWS_TOOLS` to another directory with that layout, or configure the desktop dependencies from the previous section.
+- **Linux:** Use a native Linux x86_64 shell or a WSL x86_64 distribution. On Ubuntu install `g++ cmake ninja-build libsdl2-dev libsdl2-ttf-dev`. Use `-WslDistribution Ubuntu-24.04` to select a specific WSL distribution. At runtime the archive uses the system SDL2 and SDL2_ttf libraries. On Ubuntu these are provided by `libsdl2-2.0-0` and `libsdl2-ttf-2.0-0`.
+- **Switch:** Install the devkitPro packages above and keep the compatible KeyboardTaco checkout beside OniMD, or pass `-KeyboardTacoSources`. If starting with an unmodified KeyboardTaco v0.4.2 checkout, apply `tools/keyboard-taco-v0.4.2-client.patch` to that checkout for the required client APIs. Use `-DevkitPro` or `-DevkitA64` for custom SDK paths. Pass `-KeyboardTacoKip` to embed a compatible setup payload.
+
+For a new GitHub release, push the source commit and its version tag, sign in with `gh auth login`, and run:
+
+```powershell
+.\release.ps1 -Version v0.1.0 -Publish
+```
+
+The command publishes all three packages under the matching tag in `Kaio20/OniMD`. Use `-NotesFile` for custom release notes. The **Build release packages** workflow can also build Linux and Switch artifacts on demand.

@@ -1,11 +1,15 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 [CmdletBinding()]
 param(
     [ValidateSet('Windows', 'Linux', 'macOS')]
     [string]$OS = 'Windows',
 
     [ValidateSet('Debug', 'Release')]
-    [string]$Configuration = 'Debug'
+    [string]$Configuration = 'Debug',
+
+    [string]$BuildDirectory,
+    [string]$InstallDirectory,
+    [switch]$NoLaunch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,9 +28,13 @@ if ($OS -ne $hostOS) {
     throw "Für -OS $OS muss das Skript unter $OS laufen. Aktuelles System: $hostOS."
 }
 
-$buildDirectory = Join-Path $PSScriptRoot 'build'
-if ($OS -ne 'Windows') {
-    $buildDirectory = Join-Path $buildDirectory $OS.ToLowerInvariant()
+if ($BuildDirectory) {
+    $BuildDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildDirectory)
+} else {
+    $BuildDirectory = Join-Path $PSScriptRoot 'build'
+    if ($OS -ne 'Windows') {
+        $BuildDirectory = Join-Path $BuildDirectory $OS.ToLowerInvariant()
+    }
 }
 
 $configureArguments = @(
@@ -36,7 +44,8 @@ $configureArguments = @(
     "-DCMAKE_BUILD_TYPE=$Configuration"
 )
 
-$toolsDirectory = Join-Path $PSScriptRoot '.tools'
+$toolsDirectory = $env:ONIMD_WINDOWS_TOOLS
+if (!$toolsDirectory) { $toolsDirectory = Join-Path $PSScriptRoot '.tools' }
 $portableCMake = Join-Path $toolsDirectory 'cmake-4.2.0-windows-x86_64/bin/cmake.exe'
 $toolchainBin = $null
 if ($OS -eq 'Windows' -and (Test-Path -LiteralPath $portableCMake -PathType Leaf)) {
@@ -83,11 +92,23 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "OniMD-Build fehlgeschlagen (Exitcode $LASTEXITCODE)."
     }
+    if ($InstallDirectory) {
+        $InstallDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDirectory)
+        & $cmake --install $BuildDirectory --prefix $InstallDirectory
+        if ($LASTEXITCODE -ne 0) {
+            throw "OniMD-Installation fehlgeschlagen (Exitcode $LASTEXITCODE)."
+        }
+        if ($toolchainBin) {
+            $licenses = Join-Path $InstallDirectory 'licenses'
+            Copy-Item -LiteralPath (Join-Path $toolsDirectory 'SDL2-2.32.10/LICENSE.txt') -Destination (Join-Path $licenses 'SDL2.txt')
+            Copy-Item -LiteralPath (Join-Path $toolsDirectory 'SDL2_ttf-2.24.0/LICENSE.txt') -Destination (Join-Path $licenses 'SDL2_ttf.txt')
+        }
+    }
 } finally {
     $env:Path = $originalPath
 }
 
-if ($OS -eq 'Windows') {
+if ($OS -eq 'Windows' -and !$NoLaunch) {
     $executable = Join-Path $buildDirectory 'OniMD.exe'
     Start-Process -FilePath $executable -WorkingDirectory $buildDirectory
 }

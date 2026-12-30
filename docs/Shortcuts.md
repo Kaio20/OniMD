@@ -1,6 +1,6 @@
 # Shortcuts
 
-On macOS, use Command in place of Ctrl for the shortcuts below.
+On macOS, use Control+Q to toggle the sidebar. For the other Ctrl shortcuts below, use Command.
 
 ## Files and views
 
@@ -12,6 +12,7 @@ On macOS, use Command in place of Ctrl for the shortcuts below.
 - **Ctrl+Shift+W** closes all tabs.
 - **Ctrl+Tab / Ctrl+Shift+Tab** switches to the next / previous tab.
 - **F2** renames the active file or the selected entry in Files.
+- **F9** toggles Minimal TopBar, also available under Settings → Editor Theme. The setting is remembered after restart.
 - **F10** toggles Focus mode.
 - **F11** toggles Fullscreen.
 - **Ctrl+Q** shows or hides the sidebar.

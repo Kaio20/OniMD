@@ -21,7 +21,7 @@ inline std::string displayFileName(const std::filesystem::path& path)
     return isMarkdownFile(path) ? path.stem().u8string() : path.filename().u8string();
 }
 
-enum class ReferenceDoc { shortcuts, credits };
+enum class ReferenceDoc { welcome, shortcuts, credits };
 
 struct EditorTab {
     Document document;
@@ -62,7 +62,9 @@ struct EditorTab {
         using namespace std::chrono_literals;
         if (!firstEdit || !dirty()) return {};
         const bool savingOriginal = autosave && !saveFailed;
-        const auto due = !savingOriginal && !recoveryWritten && !saveFailed ? *firstEdit + 5min
+        const bool waitingForFirstCopy = !savingOriginal && !recoveryWritten && !saveFailed &&
+            retryRecoveryAt == SaveClock::time_point{};
+        const auto due = waitingForFirstCopy ? *firstEdit + 5min
                        : interval > 0s ? *firstEdit + interval : std::min(lastEdit + 500ms, *firstEdit + 3s);
         return std::max(due, retryRecoveryAt);
     }

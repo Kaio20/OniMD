@@ -50,6 +50,14 @@ struct Document {
     std::vector<Change> redoHistory;
     std::vector<MarkdownPair> markdownPairs;
 
+    struct LineChange {
+        Position revision = 0;
+        Position first = 0;
+        Position oldEnd = 0;
+        Position newEnd = 0;
+    };
+    const LineChange& lineChange() const { return lastLineChange; }
+
     Position selectionStart() const { return std::min(cursor, anchor); }
     Position selectionEnd() const { return std::max(cursor, anchor); }
     bool hasSelection() const { return cursor != anchor; }
@@ -80,7 +88,17 @@ private:
     mutable std::optional<Statistics> cachedStatistics;
     EditGroup lastGroup = EditGroup::separate;
     std::chrono::steady_clock::time_point lastGroupedEdit{};
+    LineChange lastLineChange;
+    struct MarkdownState {
+        Position fenceLength = 0;
+        char fence = '\0';
+        bool inComment = false;
+        bool inList = false;
+    };
+    std::vector<MarkdownState> markdownStates{1};
     void indexLines();
+    void applyEdit(Position begin, Position removed, const std::string& inserted);
+    Position indexMarkdown(Position first, Position changedEnd);
     void replaceRange(Position begin, Position end, std::string_view value,
                       std::optional<Position> offsetAfter = {}, bool keepSelection = false,
                       EditGroup group = EditGroup::separate, std::optional<MarkdownPair> newPair = {});
