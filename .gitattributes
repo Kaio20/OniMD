@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+tools/build-linux-release.sh text eol=lf
+tools/keyboard-taco-v0.4.2-client.patch text eol=lf whitespace=-blank-at-eol

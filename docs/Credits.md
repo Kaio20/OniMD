@@ -28,7 +28,7 @@ OniMD uses the **GNU Affero General Public License, version 3 (AGPL-3.0)**.
 
 ## Fonts
 
-- **Noto Sans**, **Roboto Mono**, **IBM Plex Sans**, **Roboto**, **Playwrite England Joined**, **ABeeZee**, and **Neuton** ship under the SIL Open Font License. Their license files are in the fonts folder beside OniMD.
+- **Inter**, **Noto Sans**, **Roboto Mono**, **IBM Plex Sans**, **Roboto**, **Playwrite England Joined**, **ABeeZee**, and **Neuton** ship under the SIL Open Font License. Their license files are in the fonts folder beside OniMD.
 
 ## Writing suggestions
 

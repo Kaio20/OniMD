@@ -1,6 +1,6 @@
 # Shortcuts
 
-On macOS, use Command in place of Ctrl for the shortcuts below.
+On macOS, use Control+Q to toggle the sidebar. For the other Ctrl shortcuts below, use Command.
 
 ## Files and views
 
@@ -12,10 +12,13 @@ On macOS, use Command in place of Ctrl for the shortcuts below.
 - **Ctrl+Shift+W** closes all tabs.
 - **Ctrl+Tab / Ctrl+Shift+Tab** switches to the next / previous tab.
 - **F2** renames the active file or the selected entry in Files.
+- **F9** toggles Minimal TopBar, also available under Settings → Editor Theme. The setting is remembered after restart.
 - **F10** toggles Focus mode.
 - **F11** toggles Fullscreen.
 - **Ctrl+Q** shows or hides the sidebar.
-- **Ctrl+mouse wheel** adjusts the document text size from 60% to 160%.
+- **Ctrl+mouse wheel** adjusts the document text size from 60% to 400%.
+- **Ctrl+Plus / Ctrl+Minus** (also the numpad **+, -** and the keys that type
+  **+ , =, -, _**) zoom the text in and out by one step.
 - **Ctrl+left click** opens web links in the default browser in Edit and Live.
 - **Esc** dismisses a dialog, closes Find, or leaves Focus mode.
   In the editor, Esc opens the app’s close flow.

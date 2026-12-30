@@ -1,0 +1,21 @@
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+set(ONIMD_SWITCH ON CACHE BOOL "Build for Nintendo Switch")
+
+if(NOT DEFINED ENV{DEVKITPRO} OR NOT DEFINED ENV{DEVKITA64})
+    message(FATAL_ERROR "Set DEVKITPRO and DEVKITA64 to the devkitPro and devkitA64 directories.")
+endif()
+
+set(devkit_flags "-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -ffunction-sections -fdata-sections -D__SWITCH__")
+set(CMAKE_C_FLAGS_INIT "${devkit_flags}")
+set(CMAKE_CXX_FLAGS_INIT "${devkit_flags}")
+set(CMAKE_FIND_ROOT_PATH "$ENV{DEVKITPRO}/libnx" "$ENV{DEVKITPRO}/portlibs/switch")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+
+find_program(CMAKE_C_COMPILER aarch64-none-elf-gcc HINTS "$ENV{DEVKITA64}/bin" REQUIRED)
+find_program(CMAKE_CXX_COMPILER aarch64-none-elf-g++ HINTS "$ENV{DEVKITA64}/bin" REQUIRED)
+find_program(CMAKE_OBJCOPY aarch64-none-elf-objcopy HINTS "$ENV{DEVKITA64}/bin" REQUIRED)

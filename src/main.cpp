@@ -9,12 +9,19 @@
 #include <SDL.h>
 #include <SDL_ttf.h>
 
+#ifdef __SWITCH__
+#include "switch_keyboard.hpp"
+#include "keyboard_taco/k380_address.h"
+#include "setup.h"
+#endif
+
 #include <array>
 #include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <chrono>
 #include <cstdint>
 #include <ctime>
@@ -31,6 +38,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 #include <shlobj.h>
 #include <SDL_syswm.h>
@@ -61,7 +69,7 @@ constexpr int writingListTop = writingViewTop + touchTarget + 4;
 constexpr int writingFooterHeight = 52;
 constexpr int writingFolderSize = 42;
 constexpr int minZoom = 60;
-constexpr int maxZoom = 160;
+constexpr int maxZoom = 400;
 constexpr int zoomStep = 10;
 constexpr auto maxZoomSteps = static_cast<float>((maxZoom - minZoom) / zoomStep);
 constexpr int defaultZoom = 80;
@@ -323,7 +331,31 @@ struct Canvas {
         return static_cast<float>(result) / supersampling;
     }
 
+    struct WidthEntry {
+        std::string text;
+        int size = 0;
+        int style = 0;
+        float width = 0;
+    };
+    // Bound the cache even when a document contains mostly unique text.
+    std::vector<WidthEntry> widths = std::vector<WidthEntry>(4096);
+
     float width(std::string_view value, int size, int style = TTF_STYLE_NORMAL)
+    {
+        if (value.empty()) return 0;
+        if (value.size() > 96) return measureWidth(value, size, style);
+        const auto hash = std::hash<std::string_view>{}(value);
+        auto& entry = widths[(hash ^ (static_cast<std::size_t>(size) * 131 + style)) % widths.size()];
+        if (entry.size != size || entry.style != style || entry.text != value) {
+            entry.text.assign(value);
+            entry.size = size;
+            entry.style = style;
+            entry.width = measureWidth(value, size, style);
+        }
+        return entry.width;
+    }
+
+    float measureWidth(std::string_view value, int size, int style)
     {
         auto* primary = font(size, style);
         if (value.empty() || !primary) return 0;
@@ -495,24 +527,39 @@ struct Canvas {
     }
 };
 
+std::string shortcutTooltip(std::string_view label, std::string_view keys, bool controlOnly = false)
+{
+    std::string tooltip(label);
+    if (keys.empty()) return tooltip;
+#if defined(__APPLE__)
+    tooltip += controlOnly ? " · Ctrl+" : " · Cmd+";
+#else
+    (void)controlOnly;
+    tooltip += " · Ctrl+";
+#endif
+    tooltip += keys;
+    return tooltip;
+}
+
 struct ToolbarButton {
     Action action;
     const char* name;
     PhosphorIcons::Icon icon;
+    std::string_view shortcut = {};
 };
 
 constexpr std::array toolbar{
-    ToolbarButton{Action::sidebar, "Sidebar", PhosphorIcons::Icon::sidebar},
+    ToolbarButton{Action::sidebar, "Sidebar", PhosphorIcons::Icon::sidebar, "Q"},
     ToolbarButton{Action::files, "Files", PhosphorIcons::Icon::files},
     ToolbarButton{Action::outline, "Outline", PhosphorIcons::Icon::list},
     ToolbarButton{Action::format, "Formatting", PhosphorIcons::Icon::format},
     ToolbarButton{Action::writing, "Writing suggestions", PhosphorIcons::Icon::chatCentered},
-    ToolbarButton{Action::search, "Find", PhosphorIcons::Icon::search},
+    ToolbarButton{Action::search, "Find", PhosphorIcons::Icon::search, "F"},
     ToolbarButton{Action::mode, "Switch view", PhosphorIcons::Icon::edit},
-    ToolbarButton{Action::smaller, "Zoom out", PhosphorIcons::Icon::minus},
-    ToolbarButton{Action::larger, "Zoom in", PhosphorIcons::Icon::plus},
-    ToolbarButton{Action::undo, "Undo", PhosphorIcons::Icon::undo},
-    ToolbarButton{Action::redo, "Redo", PhosphorIcons::Icon::redo},
+    ToolbarButton{Action::smaller, "Zoom out", PhosphorIcons::Icon::minus, "Scroll down or Minus"},
+    ToolbarButton{Action::larger, "Zoom in", PhosphorIcons::Icon::plus, "Scroll up or Plus"},
+    ToolbarButton{Action::undo, "Undo", PhosphorIcons::Icon::undo, "Z"},
+    ToolbarButton{Action::redo, "Redo", PhosphorIcons::Icon::redo, "Shift+Z"},
     ToolbarButton{Action::onigiri, "OniMD menu", PhosphorIcons::Icon::onigiri},
     ToolbarButton{Action::settings, "Settings", PhosphorIcons::Icon::settings},
 };
@@ -1030,10 +1077,11 @@ WrappedLine wrapLine(LineLayout line, float width, int firstHeight, int rowHeigh
             const auto next = stop == span.text.size() ? SpanPosition{fit.index + 1}
                                                        : SpanPosition{fit.index, stop};
             if (span.source && stop > begin) {
-                const auto space = span.text.find_last_of(" \t", stop - 1);
-                if (space != std::string_view::npos && space >= begin) {
-                    wordBreak = space + 1 == span.text.size() ? SpanPosition{fit.index + 1}
-                                                              : SpanPosition{fit.index, space + 1};
+                const auto space = span.text.substr(begin, stop - begin).find_last_of(" \t");
+                if (space != std::string_view::npos) {
+                    const auto afterSpace = begin + space + 1;
+                    wordBreak = afterSpace == span.text.size() ? SpanPosition{fit.index + 1}
+                                                               : SpanPosition{fit.index, afterSpace};
                 }
             }
             remaining -= measure(span, begin, stop);
@@ -1090,6 +1138,11 @@ fs::path brandedDirectory(const fs::path& parent, const fs::path& child = {})
 
 fs::path preferenceDirectory(const char* application, const char* legacyApplication)
 {
+#ifdef __SWITCH__
+    (void)application;
+    (void)legacyApplication;
+    return "sdmc:/switch/OniMD";
+#else
     const std::unique_ptr<char, decltype(&SDL_free)> legacy(
         SDL_GetPrefPath("TacoMD", legacyApplication), SDL_free);
     std::error_code error;
@@ -1100,6 +1153,7 @@ fs::path preferenceDirectory(const char* application, const char* legacyApplicat
     const std::unique_ptr<char, decltype(&SDL_free)> current(
         SDL_GetPrefPath("OniMD", application), SDL_free);
     return current ? fs::u8path(current.get()) : fs::path{};
+#endif
 }
 
 fs::path defaultDirectory()
@@ -1107,7 +1161,9 @@ fs::path defaultDirectory()
     for (const char* name : {"ONIMD_DOCUMENTS", "TACOMD_DOCUMENTS"}) {
         if (const char* chosen = SDL_getenv(name); chosen && *chosen) return fs::u8path(chosen);
     }
-#ifdef _WIN32
+#ifdef __SWITCH__
+    return "sdmc:/switch/OniMD/documents";
+#elif defined(_WIN32)
     if (const wchar_t* home = _wgetenv(L"USERPROFILE")) {
         return brandedDirectory(fs::path(home) / "Documents");
     }
@@ -1120,8 +1176,20 @@ fs::path defaultDirectory()
     return fallback.empty() ? fs::path("OniMD") : fallback;
 }
 
+bool absolutePath(const fs::path& path)
+{
+#ifdef __SWITCH__
+    const auto name = path.generic_u8string();
+    if (name.compare(0, 6, "sdmc:/") == 0 || name.compare(0, 7, "romfs:/") == 0) return true;
+#endif
+    return path.is_absolute();
+}
+
 fs::path canonicalPath(const fs::path& path)
 {
+#ifdef __SWITCH__
+    if (absolutePath(path)) return path.lexically_normal();
+#endif
     std::error_code error;
     auto canonical = fs::weakly_canonical(path, error);
     return error ? path.lexically_normal() : canonical;
@@ -1139,8 +1207,12 @@ bool samePath(const fs::path& left, const fs::path& right)
 
 fs::path bundledFolder(const char* name)
 {
+#ifdef __SWITCH__
+    return fs::path("romfs:/") / name;
+#else
     std::unique_ptr<char, decltype(&SDL_free)> base(SDL_GetBasePath(), SDL_free);
     return base ? fs::u8path(base.get()) / name : fs::path(name);
+#endif
 }
 
 fs::path bundledDictionaryFolder()
@@ -1171,8 +1243,10 @@ struct EditorFont {
 
 // Keep the editor's existing sizes and match the visible lowercase height.
 // Playwrite needs extra line space at larger sizes for its accents and descenders.
+constexpr EditorFont interfaceFont{"Noto Sans", "noto_sans", "NotoSans-Regular.ttf", 1.f, 0.f};
 constexpr std::array editorFonts{
-    EditorFont{"Noto Sans", "noto_sans", "NotoSans-Regular.ttf"},
+    EditorFont{"Inter", "inter", "Inter-Variable.ttf"},
+    interfaceFont,
     EditorFont{"Roboto Mono", "roboto_mono", "RobotoMono-Regular.ttf"},
     EditorFont{"IBM Plex Sans", "ibm_plex_sans", "IBMPlexSans-Regular.ttf"},
     EditorFont{"Roboto", "roboto", "Roboto-Regular.ttf"},
@@ -1181,11 +1255,20 @@ constexpr std::array editorFonts{
     EditorFont{"Neuton", "neuton", "Neuton-Regular.ttf", 1.18f},
 };
 
-constexpr auto fontLabels = [] {
-    std::array<const char*, editorFonts.size()> labels{};
-    for (std::size_t i = 0; i < labels.size(); ++i) labels[i] = editorFonts[i].label;
-    return labels;
-}();
+constexpr std::size_t bundledFontCount = editorFonts.size();
+
+struct CustomEditorFont {
+    std::string key;
+    std::string label;
+    fs::path file;
+};
+
+bool isEditorFontFile(const fs::path& path)
+{
+    auto extension = path.extension().u8string();
+    for (auto& ch : extension) ch = static_cast<char>(SDL_tolower(static_cast<unsigned char>(ch)));
+    return extension == ".ttf" || extension == ".otf";
+}
 
 fs::path settingsPath()
 {
@@ -1197,6 +1280,33 @@ fs::path settingsPath()
 #endif
     const auto directory = preferenceDirectory("OniMD", "TacoMD");
     return directory.empty() ? fs::path{} : directory / "settings.ini";
+}
+
+fs::path customFontsDirectory()
+{
+    const auto settings = settingsPath();
+    return settings.empty() ? fs::path{} : settings.parent_path() / "fonts";
+}
+
+bool openFontDirectory(const fs::path& directory)
+{
+#ifdef _WIN32
+    return reinterpret_cast<INT_PTR>(
+        ShellExecuteW(nullptr, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+#else
+    constexpr char hex[] = "0123456789ABCDEF";
+    std::string url = "file://";
+    for (const unsigned char ch : directory.generic_u8string()) {
+        if (SDL_isalnum(ch) || ch == '/' || ch == '-' || ch == '_' || ch == '.' || ch == '~') {
+            url += static_cast<char>(ch);
+        } else {
+            url += '%';
+            url += hex[ch >> 4];
+            url += hex[ch & 15];
+        }
+    }
+    return SDL_OpenURL(url.c_str()) == 0;
+#endif
 }
 
 fs::path historyPath()
@@ -1273,10 +1383,14 @@ constexpr std::size_t onigiriToolbarIndex = toolbar.size() - 2;
 enum class SettingsPage { root, editorTheme, files, onigiri };
 enum SettingsRow : std::size_t {
     editorThemeCategory, filesCategory,
-    fontSetting, editorWidthSetting, themeSetting,
+    fontSetting, editorWidthSetting, themeSetting, minimalTopBarSetting,
     colorSettings, resetColorsSetting = colorSettings + 3, countsSetting,
     autosaveSetting, temporarySetting, filesSetting, fileDialogSetting,
-    focusSetting, fullscreenSetting, shortcutsSetting, creditsSetting, settingsRowCount
+    welcomeSetting,
+#ifdef __SWITCH__
+    keyboardSetting,
+#endif
+    focusSetting, fullscreenSetting, shortcutsSetting, creditsSetting, resetDefaultsSetting, settingsRowCount
 };
 
 struct SettingsPageLayout {
@@ -1288,8 +1402,8 @@ struct SettingsPageLayout {
 constexpr std::array settingsPages{
     SettingsPageLayout{"Settings", editorThemeCategory, fontSetting},
     SettingsPageLayout{"Editor Theme", fontSetting, autosaveSetting},
-    SettingsPageLayout{"Files & recovery", autosaveSetting, focusSetting},
-    SettingsPageLayout{"OniMD", focusSetting, settingsRowCount}
+    SettingsPageLayout{"Files & recovery", autosaveSetting, welcomeSetting},
+    SettingsPageLayout{"OniMD", welcomeSetting, settingsRowCount}
 };
 
 enum class ScrollArea { none, sidebar, editor, settings };
@@ -1314,17 +1428,25 @@ constexpr std::array touchMenuLabels{"Cut", "Copy", "Paste", "Select all"};
 class App {
 public:
     App(SDL_Window* window, SDL_Renderer* renderer)
-        : window(window), canvas(renderer, bundledFolder("fonts") / editorFonts.front().filename) {}
+        : window(window), canvas(renderer, bundledFolder("fonts") / interfaceFont.filename) {}
 
     int run(const fs::path& initialFile, const fs::path& fontOverride);
 
 private:
     SDL_Window* window;
     Canvas canvas;
+#ifdef __SWITCH__
+    SwitchKeyboard switchKeyboard;
+    void showKeyboardDialog();
+#endif
+    bool waitForInput(SDL_Event& event, int timeout = -1, bool acceptKeyboard = true);
+    bool waitForDialogInput(SDL_Event& event, bool blinking, Clock::time_point edited);
     std::optional<Canvas> editorTypeface;
     std::vector<std::unique_ptr<SDL_GameController, decltype(&SDL_GameControllerClose)>> gamepads;
-    int fontChoice = 0;
-    bool customEditorFont = false;
+    std::vector<CustomEditorFont> customFonts;
+    std::string editorFontKey = interfaceFont.key;
+    float editorLineScale = 0.f;
+    bool editorFontOverride = false;
     std::vector<EditorTab> tabs{EditorTab{}};
     std::size_t activeTab = 0;
     unsigned nextUntitled = 2;
@@ -1366,6 +1488,7 @@ private:
     Mode mode = Mode::live;
     bool sidebar = false;
     bool focusMode = false;
+    bool minimalTopBar = false;
     bool settings = false;
     SettingsPage settingsPage = SettingsPage::root;
     bool searchFocused = false;
@@ -1396,7 +1519,7 @@ private:
     int zoom = defaultZoom;
     float wheelZoomRemainder = 0;
     int editorWidth = defaultEditorWidth;
-    bool fullEditorWidth = false;
+    bool fullEditorWidth = true;
     std::optional<Document> editorWidthInput;
     std::vector<int> lineTops;
     int layoutWidth = 0;
@@ -1404,6 +1527,9 @@ private:
     Mode layoutMode = Mode::live;
     std::size_t layoutActiveRow = 0;
     std::size_t layoutCursor = 0;
+    std::size_t layoutRevision = 0;
+    mutable std::vector<Heading> outlineCache;
+    mutable std::optional<std::size_t> outlineRevision;
     int width = 1280;
     int height = 720;
     SDL_Point renderSize{};
@@ -1428,8 +1554,16 @@ private:
     void chooseSwatch(int index);
     bool sidebarVisible() const { return sidebar && !focusMode; }
     int panelWidth() const { return sidebarVisible() ? std::clamp(width / 4 + 22, panel == Panel::files ? 220 : 185, 320) : 0; }
-    std::size_t firstToolbarButton() const { return focusMode ? onigiriToolbarIndex : 0; }
-    int toolbarTarget() const { return width < static_cast<int>(toolbar.size()) * touchTarget + 48 ? 44 : touchTarget; }
+    std::size_t lastLeftToolbarButton() const
+    {
+        if (!minimalTopBar) return toolbarRightStart - 1;
+        return sidebarVisible() ? toolbarRightStart - 2 : 0;
+    }
+    int toolbarTarget() const
+    {
+        const auto count = minimalTopBar ? lastLeftToolbarButton() + 4 : toolbar.size();
+        return width < static_cast<int>(count) * touchTarget + 48 ? 44 : touchTarget;
+    }
     SDL_Rect searchField() const;
     SDL_Rect editorArea() const;
     SDL_Rect writingColumn() const;
@@ -1454,7 +1588,7 @@ private:
     void dragSelection();
     void stopDragging();
     void selectWordOrLine(int clicks);
-    std::vector<Heading> headings() const;
+    const std::vector<Heading>& headings() const;
     std::vector<FileRow> fileRows();
     std::optional<std::size_t> openIndex(const fs::path& file) const;
     const fs::path& documentsDirectory();
@@ -1517,13 +1651,20 @@ private:
     void removeTab(std::size_t index);
     void closeTab(std::size_t index);
     void loadSettings();
-    void saveSettings();
+    bool saveSettings();
+    void resetToDefaults();
+    void refreshCustomFonts();
+    void showCustomFontsFolder();
+    int editorFontIndex(std::string_view key) const;
     bool applyEditorFont(int index);
+    int dropdownCount(SettingsRow row) const;
+    std::string_view dropdownLabel(SettingsRow row, int index) const;
     void updateTheme(bool refreshSystem = false);
     const SettingsPageLayout& settingsLayout() const;
     int settingsContentHeight() const;
     SDL_Rect settingsRect() const;
     SDL_Rect settingsBackRect() const;
+    SDL_Rect fontFolderButton() const;
     std::string_view settingsLabel(SettingsRow row) const;
     int& activeSettingsScroll();
     void showSettingsPage(SettingsPage page);
@@ -1549,6 +1690,7 @@ private:
     void inputColor(std::string_view input);
     void settingsKey(SDL_Keysym key);
     void clickSettings();
+    void toggleMinimalTopBar();
     void toggleFocusMode();
     bool isFullscreen() const;
     void toggleFullscreen();
@@ -1631,8 +1773,17 @@ SDL_Rect App::writingColumn() const
 
 SDL_Rect App::toolbarRect(std::size_t index) const
 {
+    if (focusMode && index < onigiriToolbarIndex) return {};
+    if (minimalTopBar && index < onigiriToolbarIndex &&
+        index > lastLeftToolbarButton() && index != toolbarRightStart) return {};
+
     constexpr int margin = 8;
     const int target = toolbarTarget();
+    if (minimalTopBar && index == toolbarRightStart) {
+        const auto rightCount = static_cast<int>(toolbar.size() - onigiriToolbarIndex + 1);
+        return {width - margin - rightCount * target, margin, target, target};
+    }
+
     const int separatorGap = target == touchTarget ? 8 : 0;
     if (index >= toolbarRightStart) {
         const auto fromRight = static_cast<int>(toolbar.size() - index);
@@ -1675,7 +1826,7 @@ int App::fontSize(int level) const
 
 int App::naturalLineHeight(int size, int padding) const
 {
-    const float scale = customEditorFont || tab().referenceDoc ? 0.f : editorFonts[fontChoice].lineScale;
+    const float scale = editorFontOverride || tab().referenceDoc ? 0.f : editorLineScale;
     return std::max(size + padding, static_cast<int>(std::ceil(size * scale)));
 }
 
@@ -1707,7 +1858,11 @@ void App::updateLineTops()
     const auto cursor = document().cursor;
     const auto activeRow = document().rowAt(cursor);
     const int columnWidth = writingColumn().w;
-    if (lineTops.empty() || layoutWidth != columnWidth || layoutZoom != zoom || layoutMode != mode) {
+    const auto& change = document().lineChange();
+    const bool edited = change.revision != layoutRevision;
+    const bool incremental = edited && change.revision == layoutRevision + 1;
+    if (lineTops.empty() || layoutWidth != columnWidth || layoutZoom != zoom || layoutMode != mode ||
+        (edited && !incremental)) {
         lineTops.resize(count + 1);
         lineTops[0] = 0;
         for (std::size_t row = 0; row < count; ++row) {
@@ -1716,17 +1871,39 @@ void App::updateLineTops()
         layoutWidth = columnWidth;
         layoutZoom = zoom;
         layoutMode = mode;
-    } else if (mode == Mode::live && !tab().referenceDoc &&
-               cursor != layoutCursor) {
-        const auto updateHeight = [&](std::size_t row) {
-            const int change = layout(row).height() - (lineTops[row + 1] - lineTops[row]);
-            if (change) {
-                for (auto i = row + 1; i <= count; ++i) lineTops[i] += change;
+    } else {
+        const auto shiftTops = [&](std::size_t from, int delta) {
+            if (delta) {
+                for (auto i = from; i <= count; ++i) lineTops[i] += delta;
             }
         };
-        if (activeRow != layoutActiveRow) updateHeight(layoutActiveRow);
-        updateHeight(activeRow);
+        auto previousActive = layoutActiveRow;
+        if (incremental) {
+            const int oldBottom = lineTops[change.oldEnd];
+            if (change.oldEnd != change.newEnd) {
+                lineTops.erase(lineTops.begin() + change.first + 1, lineTops.begin() + change.oldEnd + 1);
+                lineTops.insert(lineTops.begin() + change.first + 1, change.newEnd - change.first, 0);
+            }
+            for (auto row = change.first; row < change.newEnd; ++row) {
+                lineTops[row + 1] = lineTops[row] + layout(row).height();
+            }
+            shiftTops(change.newEnd + 1, lineTops[change.newEnd] - oldBottom);
+            if (previousActive >= change.oldEnd) {
+                previousActive = previousActive - change.oldEnd + change.newEnd;
+            } else if (previousActive >= change.first) {
+                previousActive = count;
+            }
+        }
+        if (mode == Mode::live && !tab().referenceDoc && (edited || cursor != layoutCursor)) {
+            const auto updateHeight = [&](std::size_t row) {
+                if (incremental && row >= change.first && row < change.newEnd) return;
+                shiftTops(row + 1, layout(row).height() - (lineTops[row + 1] - lineTops[row]));
+            };
+            if (previousActive < count && previousActive != activeRow) updateHeight(previousActive);
+            updateHeight(activeRow);
+        }
     }
+    layoutRevision = change.revision;
     layoutActiveRow = activeRow;
     layoutCursor = cursor;
 }
@@ -1758,18 +1935,21 @@ void App::moveToVisualRow(std::size_t row, const WrappedLine& line, std::size_t 
     tab().caretAtWrapEnd = visualRow + 1 < line.rows.size() && offset == visual.end;
 }
 
-std::vector<Heading> App::headings() const
+const std::vector<Heading>& App::headings() const
 {
-    std::vector<Heading> result;
+    const auto revision = document().lineChange().revision;
+    if (outlineRevision == revision) return outlineCache;
+    outlineRevision = revision;
+    outlineCache.clear();
     for (std::size_t row = 0; row < document().lines.size(); ++row) {
         const auto line = document().line(row);
         const auto& comments = document().commentRanges[row];
         if (const int level = headingLevel(line); level && !document().codeLines[row] &&
             (comments.empty() || comments.front().first != 0)) {
-            result.push_back({row, level, trimRight(line.substr(level + 1))});
+            outlineCache.push_back({row, level, trimRight(line.substr(level + 1))});
         }
     }
-    return result;
+    return outlineCache;
 }
 
 const fs::path& App::documentsDirectory()
@@ -2095,6 +2275,7 @@ void App::activate(std::size_t index)
     if (activeTab < tabs.size()) document().finishEditGroup();
     stopDragging();
     activeTab = index;
+    outlineRevision.reset();
     lineTops.clear();
     writing = {};
     if (panel == Panel::writing) panelScroll = 0;
@@ -2150,7 +2331,6 @@ bool emptyPair(const Document& doc, Document::Position offset)
 
 void App::insertText(std::string_view input, Document::EditGroup group)
 {
-    if (tab().referenceDoc) return;
     auto& doc = document();
     const auto begin = doc.selectionStart();
     const auto end = doc.selectionEnd();
@@ -2228,14 +2408,21 @@ void App::insertText(std::string_view input, Document::EditGroup group)
 
 void App::markChanged()
 {
-    lineTops.clear();
-    tab().caretAtWrapEnd = false;
+    auto& entry = tab();
+    const bool copiedReference = entry.referenceDoc && entry.document.text != entry.lastSaved;
+    if (copiedReference) {
+        entry.referenceDoc.reset();
+        entry.untitledName = displayFileName(fs::u8path(entry.untitledName)) + " (copy).md";
+    }
+    if (copiedReference) lineTops.clear();
+    entry.caretAtWrapEnd = false;
     writing = {};
     autoPair.reset();
     undoHistoryFirst = false;
-    tab().desiredColumn.reset();
-    tab().edited(Clock::now());
-    if (!tab().dirty()) retireTemporaryDraft(tab());
+    entry.desiredColumn.reset();
+    entry.edited(Clock::now());
+    if (copiedReference && writeTemporaryDraft(activeTab)) setStatus("Editing a temporary copy.");
+    if (!entry.dirty()) retireTemporaryDraft(entry);
     if (panel == Panel::search) updateMatches(false);
     revealCursor = true;
 }
@@ -2393,9 +2580,21 @@ void App::openReference(ReferenceDoc reference)
     }
     EditorTab entry;
     entry.referenceDoc = reference;
-    const bool shortcuts = reference == ReferenceDoc::shortcuts;
-    entry.untitledName = shortcuts ? "Shortcuts.md" : "Credits & License.md";
-    entry.document.reset(shortcuts ? ReferenceText::shortcuts : ReferenceText::credits);
+    switch (reference) {
+    case ReferenceDoc::welcome:
+        entry.untitledName = "Welcome.md";
+        entry.document.reset(ReferenceText::welcome);
+        break;
+    case ReferenceDoc::shortcuts:
+        entry.untitledName = "Shortcuts.md";
+        entry.document.reset(ReferenceText::shortcuts);
+        break;
+    case ReferenceDoc::credits:
+        entry.untitledName = "Credits & License.md";
+        entry.document.reset(ReferenceText::credits);
+        break;
+    }
+    entry.lastSaved = entry.document.text;
     tabs.push_back(std::move(entry));
     activate(tabs.size() - 1);
 }
@@ -2415,6 +2614,7 @@ int App::chooseAction(const char* title, const std::string& message, const std::
     const auto& ink = palette();
     const int count = static_cast<int>(labels.size());
     int selected = primary;
+    bool mousePressed = false;
     stopDragging();
     for (;;) {
         draw(false);
@@ -2442,7 +2642,7 @@ int App::chooseAction(const char* title, const std::string& message, const std::
         }
         SDL_RenderPresent(canvas.renderer);
         SDL_Event event{};
-        if (!SDL_WaitEvent(&event)) return -1;
+        if (!waitForInput(event)) return -1;
         if (isCloseRequest(event)) { SDL_PushEvent(&event); return -1; }
         handleGamepadDevice(event);
         if (event.type == SDL_WINDOWEVENT && changesWindowGeometry(event.window.event)) resize();
@@ -2458,7 +2658,8 @@ int App::chooseAction(const char* title, const std::string& message, const std::
                 }
             }
             if (key == SDLK_ESCAPE) return -1;
-            if (key == SDLK_RETURN || key == SDLK_KP_ENTER) return selected;
+            if ((key == SDLK_RETURN || key == SDLK_KP_ENTER) &&
+                (event.type != SDL_KEYDOWN || !event.key.repeat)) return selected;
             if (key == SDLK_RIGHT || key == SDLK_TAB) selected = (selected + 1) % count;
             if (key == SDLK_LEFT) selected = (selected + count - 1) % count;
         }
@@ -2466,7 +2667,12 @@ int App::chooseAction(const char* title, const std::string& message, const std::
             mouseX = event.motion.x;
             mouseY = event.motion.y;
         }
-        if ((event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) || event.type == SDL_FINGERUP) {
+        if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT &&
+            event.button.which != SDL_TOUCH_MOUSEID) mousePressed = true;
+        const bool mouseReleased = event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT &&
+                                   event.button.which != SDL_TOUCH_MOUSEID;
+        if ((mouseReleased && mousePressed) || event.type == SDL_FINGERUP) {
+            mousePressed = false;
             const SDL_Point point = event.type == SDL_FINGERUP
                 ? SDL_Point{static_cast<int>(event.tfinger.x * width), static_cast<int>(event.tfinger.y * height)}
                 : SDL_Point{event.button.x, event.button.y};
@@ -2637,11 +2843,32 @@ SDL_Keysym dialogKey(const SDL_Event& event)
     return key;
 }
 
-bool waitForDialogInput(SDL_Event& event, bool blinking, Clock::time_point edited)
+bool App::waitForInput(SDL_Event& event, int timeout, bool acceptKeyboard)
 {
-    if (!blinking) return SDL_WaitEvent(&event) != 0;
+#ifdef __SWITCH__
+    const auto deadline = Clock::now() + std::chrono::milliseconds(std::max(timeout, 0));
+    do {
+        switchKeyboard.setForeground(appletGetFocusState() == AppletFocusState_InFocus);
+        switchKeyboard.update(acceptKeyboard);
+        if (SDL_PollEvent(&event)) return true;
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (timeout >= 0 && remaining <= 0) return false;
+        const int interval = switchKeyboard.waitMilliseconds();
+        const int delay = interval < 0 ? 250 : interval;
+        const int wait = timeout < 0 ? delay : static_cast<int>(std::min<long long>(remaining, delay));
+        if (SDL_WaitEventTimeout(&event, wait)) return true;
+    } while (true);
+#else
+    (void)acceptKeyboard;
+    return (timeout < 0 ? SDL_WaitEvent(&event) : SDL_WaitEventTimeout(&event, timeout)) != 0;
+#endif
+}
+
+bool App::waitForDialogInput(SDL_Event& event, bool blinking, Clock::time_point edited)
+{
+    if (!blinking) return waitForInput(event);
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - edited);
-    return SDL_WaitEventTimeout(&event, 500 - static_cast<int>(elapsed.count() % 500)) != 0;
+    return waitForInput(event, 500 - static_cast<int>(elapsed.count() % 500));
 }
 
 std::optional<std::string> App::promptText(const char* title, std::string value, const char* acceptLabel)
@@ -2714,7 +2941,12 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
     std::error_code error;
     const auto defaultStart = saving && !document().path.empty() ? document().path.parent_path() : documentsDirectory();
     const auto& start = startFolder.empty() ? defaultStart : startFolder;
-    auto current = fs::absolute(start, error);
+    auto current =
+#ifdef __SWITCH__
+        start;
+#else
+        fs::absolute(start, error);
+#endif
     if (error) current = start;
     if (!fs::is_directory(current, error)) current = fs::current_path(error);
     std::vector<std::pair<fs::path, bool>> entries;
@@ -2778,7 +3010,7 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
     stopDragging();
     const auto resolvePath = [&](std::string_view input) {
         const auto path = fs::u8path(input);
-        return path.is_absolute() ? path : current / path;
+        return absolutePath(path) ? path : current / path;
     };
 
     for (;;) {
@@ -2794,8 +3026,13 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
         const auto close = drawPopupClose(box);
         constexpr std::array navIcons{PhosphorIcons::Icon::arrowLeft,
                                       PhosphorIcons::Icon::arrowRight, PhosphorIcons::Icon::arrowUp};
+        auto parent = current.parent_path();
+#ifdef __SWITCH__
+        if (parent == "sdmc:") parent = "sdmc:/";
+        if (parent == "romfs:") parent = "romfs:/";
+#endif
         const std::array navEnabled{locationIndex > 0, locationIndex + 1 < locations.size(),
-                                    current.has_parent_path() && current.parent_path() != current};
+                                    !parent.empty() && parent != current};
         std::array<SDL_Rect, navIcons.size()> nav{};
         for (std::size_t i = 0; i < nav.size(); ++i) {
             const auto button = nav[i] = {box.x + 12 + static_cast<int>(i) * (touchTarget + 4), box.y + 53, touchTarget, touchTarget};
@@ -2965,7 +3202,7 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
                 }
             }
         }
-        if (action == 0 && navEnabled[2]) goTo(current.parent_path());
+        if (action == 0 && navEnabled[2]) goTo(parent);
         if (action == 1) first -= visible;
         if (action == 2) first += visible;
         if (action == 6) {
@@ -3353,35 +3590,79 @@ constexpr std::array autosaveLabels{"After typing", "5 seconds", "15 seconds", "
 constexpr std::array modeKeys{"auto", "light", "dark", "latte", "solarized", "gacki", "custom"};
 constexpr std::array modeLabels{"Automatic", "Light", "Dark", "Catppuccin Latte", "Solarized Light", "Gacki", "Custom"};
 
-struct DropdownLabels {
-    template<std::size_t N>
-    DropdownLabels(const std::array<const char*, N>& labels) : data(labels.data()), count(static_cast<int>(N)) {}
-
-    const char* const* data;
-    int count;
-    const char* operator[](int index) const { return data[index]; }
-};
-
-DropdownLabels dropdownLabels(SettingsRow row)
+int App::dropdownCount(SettingsRow row) const
 {
-    if (row == fontSetting) return fontLabels;
-    if (row == themeSetting) return modeLabels;
-    return autosaveLabels;
+    if (row == fontSetting) return static_cast<int>(bundledFontCount + customFonts.size());
+    return static_cast<int>(row == themeSetting ? modeLabels.size() : autosaveLabels.size());
+}
+
+std::string_view App::dropdownLabel(SettingsRow row, int index) const
+{
+    if (row == fontSetting) {
+        const auto font = static_cast<std::size_t>(index);
+        if (font < bundledFontCount) return editorFonts[font].label;
+        return customFonts[font - bundledFontCount].label;
+    }
+    return row == themeSetting ? modeLabels[index] : autosaveLabels[index];
+}
+
+void App::refreshCustomFonts()
+{
+    customFonts.clear();
+    const auto directory = customFontsDirectory();
+    if (directory.empty()) return;
+
+    std::error_code error;
+    for (fs::directory_iterator entry(directory, error), end; !error && entry != end; entry.increment(error)) {
+        const auto& file = entry->path();
+        std::error_code fileError;
+        if (!isEditorFontFile(file) || !entry->is_regular_file(fileError)) continue;
+        auto filename = file.filename().u8string();
+        if (filename.find_first_of("\r\n") != std::string::npos) continue;
+        customFonts.push_back({"custom:" + filename, file.stem().u8string(), file});
+    }
+    std::sort(customFonts.begin(), customFonts.end(), [](const auto& left, const auto& right) {
+        return left.key < right.key;
+    });
+}
+
+void App::showCustomFontsFolder()
+{
+    const auto directory = customFontsDirectory();
+    std::error_code error;
+    if (!directory.empty()) fs::create_directories(directory, error);
+    if (directory.empty() || error || !openFontDirectory(directory)) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Could not open font folder",
+                                 "OniMD could not open the folder for custom fonts.", window);
+    }
+}
+
+int App::editorFontIndex(std::string_view key) const
+{
+    for (std::size_t i = 0; i < bundledFontCount; ++i) {
+        if (key == editorFonts[i].key) return static_cast<int>(i);
+    }
+    for (std::size_t i = 0; i < customFonts.size(); ++i) {
+        if (key == customFonts[i].key) return static_cast<int>(bundledFontCount + i);
+    }
+    return -1;
 }
 
 bool App::applyEditorFont(int index)
 {
-    if (index != 0) {
-        const auto& option = editorFonts[index];
-        const auto path = bundledFolder("fonts") / option.filename;
-        Canvas next(canvas.renderer, path, option.sizeScale, option.baselineScale);
-        if (!next.font(fontSize(0))) return false;
-        editorTypeface.emplace(std::move(next));
-    } else {
-        editorTypeface.reset();
-    }
-    fontChoice = index;
-    customEditorFont = false;
+    if (index < 0 || index >= dropdownCount(fontSetting)) return false;
+    const auto font = static_cast<std::size_t>(index);
+    const auto* bundled = font < bundledFontCount ? &editorFonts[font] : nullptr;
+    const auto path = bundled ? bundledFolder("fonts") / bundled->filename
+                              : customFonts[font - bundledFontCount].file;
+    Canvas next(canvas.renderer, path, bundled ? bundled->sizeScale : 1.f,
+                bundled ? bundled->baselineScale : 0.f);
+    if (!next.font(fontSize(0))) return false;
+
+    editorTypeface.emplace(std::move(next));
+    editorFontKey = bundled ? bundled->key : customFonts[font - bundledFontCount].key;
+    editorLineScale = bundled ? bundled->lineScale : 0.f;
+    editorFontOverride = false;
     lineTops.clear();
     for (auto& editor : tabs) {
         editor.caretAtWrapEnd = false;
@@ -3410,13 +3691,14 @@ void App::loadSettings()
                 if (value == std::to_string(autosaveIntervals[i].count())) autosaveChoice = i;
             }
         } else if (key == "editor_font") {
-            for (std::size_t i = 0; i < editorFonts.size(); ++i) {
-                if (value == editorFonts[i].key) applyEditorFont(static_cast<int>(i));
-            }
+            const int index = editorFontIndex(value);
+            if (index >= 0) applyEditorFont(index);
         } else if (key == "outline_counts") {
             showCounts = value != "off";
         } else if (key == "show_history") {
             showHistory = value != "off";
+        } else if (key == "minimal_top_bar") {
+            minimalTopBar = value == "on";
         } else if (key == "sidebar_visible") {
             sidebar = value == "on";
         } else if (key == "sidebar_panel") {
@@ -3477,10 +3759,13 @@ void App::loadSettings()
     updateTheme();
 }
 
-void App::saveSettings()
+bool App::saveSettings()
 {
     const auto file = settingsPath();
-    if (file.empty()) return;
+    if (file.empty()) {
+        setStatus("Could not store settings.");
+        return false;
+    }
     std::error_code error;
     fs::create_directories(file.parent_path(), error);
     std::ofstream output(file, std::ios::trunc);
@@ -3488,10 +3773,11 @@ void App::saveSettings()
     output << "file_dialogs=" << (systemFileDialogs ? "system" : "custom") << '\n';
 #endif
     output << "autosave_interval=" << autosaveIntervals[autosaveChoice].count() << '\n';
-    output << "editor_font=" << editorFonts[fontChoice].key << '\n';
+    output << "editor_font=" << editorFontKey << '\n';
     output << "palette_version=3\n";
     output << "outline_counts=" << (showCounts ? "on" : "off") << '\n';
     output << "show_history=" << (showHistory ? "on" : "off") << '\n';
+    output << "minimal_top_bar=" << (minimalTopBar ? "on" : "off") << '\n';
     const auto savedPanel = panel == Panel::search ? panelBeforeSearch : panel;
     const bool savedSidebar = panel == Panel::search ? sidebarBeforeSearch : sidebar;
     output << "sidebar_visible=" << (savedSidebar ? "on" : "off") << '\n';
@@ -3508,7 +3794,100 @@ void App::saveSettings()
         output << "custom." << colorKeys[i] << '=' << colorHex(customColors[colorRoles[i]]) << '\n';
     }
     output.close();
-    if (error || !output) setStatus("Could not store settings.");
+    if (error || !output) {
+        setStatus("Could not store settings.");
+        return false;
+    }
+    return true;
+}
+
+void App::resetToDefaults()
+{
+    if (chooseAction("Reset to Default", "Temporary files and recovery drafts will be permanently deleted.",
+                     {"Cancel", "Reset to Default"}) != 1) return;
+
+    std::error_code cleanupError;
+    if (!draftDirectory.empty()) {
+        const auto root = fs::weakly_canonical(draftDirectory, cleanupError);
+        if (!cleanupError && (!absolutePath(draftDirectory) || !samePath(root, draftDirectory))) {
+            cleanupError = std::make_error_code(std::errc::operation_not_permitted);
+        }
+        // Keep the directory so legacy TacoMD profiles continue using the same location.
+        if (!cleanupError && fs::exists(root, cleanupError)) {
+            std::vector<fs::path> temporaryEntries;
+            for (fs::directory_iterator item(root, cleanupError), end;
+                 !cleanupError && item != end; item.increment(cleanupError)) {
+                temporaryEntries.push_back(item->path());
+            }
+            for (const auto& file : temporaryEntries) {
+                if (cleanupError) break;
+                fs::remove_all(file, cleanupError);
+            }
+        }
+        loadHistory(true);
+        const auto now = Clock::now();
+        for (auto& entry : tabs) {
+            std::error_code error;
+            if (!entry.temporaryPath.empty() && !fs::exists(entry.temporaryPath, error) && !error) {
+                entry.temporaryPath.clear();
+                entry.recoveryWritten = false;
+                entry.retryRecoveryAt = {};
+            }
+            if (entry.document.path.empty() && entry.dirty() && !entry.recoveryWritten) {
+                entry.firstEdit.reset();
+                entry.edited(now);
+            }
+        }
+        clearedHistory.erase(std::remove_if(clearedHistory.begin(), clearedHistory.end(), [&](const fs::path& file) {
+            std::error_code error;
+            return isTemporaryDraftPath(file, draftDirectory) && !fs::exists(file, error) && !error;
+        }), clearedHistory.end());
+        if (clearedHistory.empty()) undoHistoryFirst = false;
+        removedDrafts.clear();
+    }
+
+    if (cleanupError) {
+        setStatus("Reset canceled because some temporary files could not be deleted.");
+        return;
+    }
+
+    dismissSettings();
+    closeSearch();
+    panel = Panel::files;
+    panelScroll = 0;
+    sidebar = false;
+    selectedHistory.reset();
+    focusMode = false;
+    minimalTopBar = false;
+    themeMode = ThemeMode::automatic;
+    lightColors = defaultColors(true);
+    darkColors = defaultColors(false);
+    customColors = defaultColors(false);
+    showCounts = true;
+    showHistory = true;
+#ifdef _WIN32
+    systemFileDialogs = true;
+#endif
+    autosaveChoice = 0;
+    mode = Mode::live;
+    zoom = defaultZoom;
+    wheelZoomRemainder = 0;
+    editorWidth = defaultEditorWidth;
+    fullEditorWidth = true;
+    writingLanguage = WritingLanguage::all;
+    writingView = WritingView::synonyms;
+    writingFolder.clear();
+    writingDictionary.reset();
+    translationDictionary.reset();
+    spellingDictionary.reset();
+    writing = {};
+    applyEditorFont(0);
+    updateTheme(true);
+    const bool fullscreenError = isFullscreen() && SDL_SetWindowFullscreen(window, 0) != 0;
+    resize();
+    if (!saveSettings()) return;
+    if (fullscreenError) setStatus("Settings reset. Could not exit fullscreen mode.");
+    else setStatus("Settings reset to default.");
 }
 
 void App::updateTheme(bool refreshSystem)
@@ -3542,7 +3921,7 @@ const SettingsPageLayout& App::settingsLayout() const
 int App::settingsContentHeight() const
 {
     const auto& layout = settingsLayout();
-    const int count = settingsDropdown ? dropdownLabels(*settingsDropdown).count
+    const int count = settingsDropdown ? dropdownCount(*settingsDropdown)
                                       : static_cast<int>(layout.end - layout.first);
     return settingsRowTop + count * touchTarget + 8;
 }
@@ -3568,7 +3947,7 @@ SDL_Rect App::dropdownMenu() const
 
 int App::dropdownSelection(SettingsRow row) const
 {
-    if (row == fontSetting) return customEditorFont ? -1 : fontChoice;
+    if (row == fontSetting) return editorFontOverride ? -1 : editorFontIndex(editorFontKey);
     return row == themeSetting ? static_cast<int>(themeMode) : static_cast<int>(autosaveChoice);
 }
 
@@ -3586,8 +3965,11 @@ void App::chooseDropdownOption(int index)
         changeMode(static_cast<ThemeMode>(index));
     } else if (row == fontSetting) {
         if (!applyEditorFont(index)) {
+            const auto* message = static_cast<std::size_t>(index) < bundledFontCount
+                ? "Check that the fonts folder is beside the OniMD executable."
+                : "Check that the file is a valid TrueType or OpenType font.";
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Could not load editor font",
-                                     "Check that the fonts folder is beside the OniMD executable.", window);
+                                     message, window);
             return;
         }
         saveSettings();
@@ -3602,6 +3984,12 @@ SDL_Rect App::settingsRow(std::size_t index) const
     const auto popup = settingsRect();
     const int offset = static_cast<int>(index - settingsLayout().first) * touchTarget;
     return {popup.x + 12, popup.y + settingsRowTop + offset - settingsScroll, popup.w - 24, touchTarget};
+}
+
+SDL_Rect App::fontFolderButton() const
+{
+    const auto row = settingsRow(fontSetting);
+    return {row.x + row.w - touchTarget, row.y + 3, touchTarget, row.h - 6};
 }
 
 int App::settingsScrollLimit() const
@@ -3725,6 +4113,7 @@ std::string_view App::settingsLabel(SettingsRow row) const
     case fontSetting: return "Editor font";
     case editorWidthSetting: return "Editor width";
     case themeSetting: return "Theme";
+    case minimalTopBarSetting: return minimalTopBar ? "Minimal TopBar: On" : "Minimal TopBar: Off";
     case countsSetting: return showCounts ? "Words and characters: Shown" : "Words and characters: Hidden";
     case resetColorsSetting: return "Reset colors";
     case autosaveSetting: return "Autosave interval";
@@ -3736,10 +4125,15 @@ std::string_view App::settingsLabel(SettingsRow row) const
 #else
         return "File dialogs: OniMD";
 #endif
+    case welcomeSetting: return "Welcome";
+#ifdef __SWITCH__
+    case keyboardSetting: return "Keyboard";
+#endif
     case focusSetting: return focusMode ? "Exit focus mode" : "Enter focus mode";
     case fullscreenSetting: return isFullscreen() ? "Exit fullscreen" : "Enter fullscreen";
     case shortcutsSetting: return "Shortcuts";
     case creditsSetting: return "Credits & license";
+    case resetDefaultsSetting: return "Reset to Default";
     default: return {};
     }
 }
@@ -3778,12 +4172,19 @@ void App::revealSettingsRow(int index)
 
 void App::activateSettingsRow(SettingsRow row)
 {
+    if (row == resetDefaultsSetting) {
+        resetToDefaults();
+        return;
+    }
     if (row != editorWidthSetting) finishEditorWidth(true);
     finishColor(true);
     switch (row) {
     case editorThemeCategory: showSettingsPage(SettingsPage::editorTheme); break;
     case filesCategory: showSettingsPage(SettingsPage::files); break;
     case fontSetting:
+        refreshCustomFonts();
+        if (!editorFontOverride && editorFontIndex(editorFontKey) < 0) applyEditorFont(0);
+        [[fallthrough]];
     case themeSetting:
     case autosaveSetting:
         settingsDropdown = row;
@@ -3803,6 +4204,7 @@ void App::activateSettingsRow(SettingsRow row)
         updateTheme();
         saveSettings();
         break;
+    case minimalTopBarSetting: toggleMinimalTopBar(); break;
     case countsSetting:
         showCounts = !showCounts;
         panelScroll = std::min(panelScroll, sidebarScrollLimit());
@@ -3820,6 +4222,10 @@ void App::activateSettingsRow(SettingsRow row)
         saveSettings();
         break;
 #endif
+    case welcomeSetting: openReference(ReferenceDoc::welcome); break;
+#ifdef __SWITCH__
+    case keyboardSetting: showKeyboardDialog(); break;
+#endif
     case focusSetting: toggleFocusMode(); break;
     case fullscreenSetting:
         dismissSettings();
@@ -3833,6 +4239,184 @@ void App::activateSettingsRow(SettingsRow row)
     }
 }
 
+
+
+#ifdef __SWITCH__
+std::string fitSettingsLabel(Canvas& canvas, std::string_view text, int size, int style, float width);
+
+void App::showKeyboardDialog()
+{
+    using Activity = SwitchKeyboard::Activity;
+    using Prompt = SwitchKeyboard::Prompt;
+    enum class Button { connect, scan, address, device, confirm, setup, back };
+
+    dismissSettings();
+    enableGamepads();
+    stopDragging();
+    if (touch) touch->phase = TouchPhase::handled;
+    switchKeyboard.suspendKeys();
+    bool closeWhenConnected = switchKeyboard.activity() == Activity::connecting;
+    bool installed = false;
+    int selected = 0;
+    for (;;) {
+        const auto activity = switchKeyboard.activity();
+        if (closeWhenConnected && switchKeyboard.connectionCompleted()) break;
+
+        std::string message = switchKeyboard.message();
+        std::vector<std::pair<Button, std::string>> buttons;
+        if (activity == Activity::pairing && (switchKeyboard.prompt() == Prompt::number ||
+                                              switchKeyboard.prompt() == Prompt::legacyPin)) {
+            char code[7];
+            std::snprintf(code, sizeof code, switchKeyboard.prompt() == Prompt::legacyPin ? "%04d" : "%06d",
+                          switchKeyboard.passkey());
+            message = std::string("Type ") + code + " on the K380 and press Enter.";
+        }
+        if (activity == Activity::pairing && switchKeyboard.prompt() == Prompt::confirm)
+            buttons.emplace_back(Button::confirm, "Confirm pairing");
+        if (activity == Activity::scanning && !switchKeyboard.devices().empty()) {
+            message = "Select your keyboard.";
+            for (const auto& device : switchKeyboard.devices())
+                buttons.emplace_back(Button::device, device.name);
+        }
+        if (activity == Activity::idle) {
+            if (installed) {
+                message = "Restart into the selected emuMMC profile, then open OniMD.";
+            } else if (!switchKeyboard.available()) {
+                message = "The KeyboardTaco module must be running.";
+                buttons.emplace_back(Button::setup, "Set up KeyboardTaco");
+            } else {
+                if (message.empty()) {
+                    message = switchKeyboard.connected() ? "K380 connected." :
+                              switchKeyboard.address() ? "Wake the K380 to connect." : "Pair a Logitech K380.";
+                }
+                for (const auto& device : switchKeyboard.devices())
+                    buttons.emplace_back(Button::device, device.name);
+                if (switchKeyboard.address() && !switchKeyboard.connected())
+                    buttons.emplace_back(Button::connect, "Connect");
+                buttons.emplace_back(Button::scan, "Pair a keyboard");
+                buttons.emplace_back(Button::address, "Enter Bluetooth address");
+                if (!switchKeyboard.canChangeAddress())
+                    buttons.emplace_back(Button::setup, "Update KeyboardTaco");
+            }
+        }
+        buttons.emplace_back(Button::back, activity == Activity::idle ? "Back" : "Cancel");
+        selected = std::clamp(selected, 0, static_cast<int>(buttons.size()) - 1);
+
+        draw(false);
+        dimEditor();
+        const auto& ink = palette();
+        const int modalWidth = std::min(width - 32, 504);
+        const int modalHeight = 99 + static_cast<int>(buttons.size()) * 48;
+        const SDL_Rect box{(width - modalWidth) / 2, (height - modalHeight) / 2, modalWidth, modalHeight};
+        canvas.fill({box.x - 1, box.y - 1, box.w + 2, box.h + 2}, ink.border);
+        canvas.fill(box, ink.panel);
+        canvas.text("Bluetooth keyboard", box.x + 16, box.y + 13, 20, ink.text, TTF_STYLE_BOLD);
+        const auto close = drawPopupClose(box);
+        const SDL_Rect messageArea{box.x + 16, box.y + 53, box.w - 32, 27};
+        SDL_RenderSetClipRect(canvas.renderer, &messageArea);
+        canvas.text(message, messageArea.x, messageArea.y, 16, ink.text);
+        SDL_RenderSetClipRect(canvas.renderer, nullptr);
+
+        std::vector<SDL_Rect> rows;
+        for (std::size_t i = 0; i < buttons.size(); ++i) {
+            const SDL_Rect row{box.x + 12, box.y + 87 + static_cast<int>(i) * 48, box.w - 24, 44};
+            rows.push_back(row);
+            canvas.fill(row, static_cast<int>(i) == selected ? ink.selection : ink.background);
+            const auto label = fitSettingsLabel(canvas, buttons[i].second, 16, TTF_STYLE_NORMAL, row.w - 24);
+            canvas.text(label, row.x + 12, row.y + 10, 16, ink.text);
+        }
+        SDL_RenderPresent(canvas.renderer);
+        SDL_Event event{};
+        if (!waitForInput(event, 70, false)) continue;
+        if (isCloseRequest(event)) {
+            SDL_PushEvent(&event);
+            break;
+        }
+        handleGamepadDevice(event);
+        if (event.type == SDL_WINDOWEVENT && changesWindowGeometry(event.window.event)) resize();
+        if (event.type == SDL_MOUSEMOTION) { mouseX = event.motion.x; mouseY = event.motion.y; }
+
+        int chosen = -1;
+        if (event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_KEYDOWN) {
+            const auto key = dialogKey(event).sym;
+            if (key == SDLK_ESCAPE) break;
+            if (key == SDLK_UP) selected = std::max(0, selected - 1);
+            if (key == SDLK_DOWN) selected = std::min(static_cast<int>(buttons.size()) - 1, selected + 1);
+            if (key == SDLK_RETURN || key == SDLK_KP_ENTER) chosen = selected;
+        }
+        if (event.type == SDL_FINGERUP || (event.type == SDL_MOUSEBUTTONUP &&
+            event.button.button == SDL_BUTTON_LEFT && event.button.which != SDL_TOUCH_MOUSEID)) {
+            const SDL_Point point = event.type == SDL_FINGERUP ?
+                SDL_Point{static_cast<int>(event.tfinger.x * width), static_cast<int>(event.tfinger.y * height)} :
+                SDL_Point{event.button.x, event.button.y};
+            if (SDL_PointInRect(&point, &close)) break;
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                if (SDL_PointInRect(&point, &rows[i])) chosen = static_cast<int>(i);
+            }
+        }
+        if (chosen < 0 || activity != switchKeyboard.activity()) continue;
+        switch (buttons[chosen].first) {
+        case Button::back:
+            switchKeyboard.cancel();
+            return;
+        case Button::connect:
+            closeWhenConnected = true;
+            switchKeyboard.reconnect();
+            break;
+        case Button::scan:
+            closeWhenConnected = false;
+            switchKeyboard.scanForKeyboards();
+            break;
+        case Button::device:
+            if (static_cast<std::size_t>(chosen) >= switchKeyboard.devices().size()) break;
+            closeWhenConnected = true;
+            switchKeyboard.pair(switchKeyboard.devices()[chosen].address);
+            break;
+        case Button::confirm:
+            switchKeyboard.confirm();
+            break;
+        case Button::address: {
+            SwkbdConfig keyboard{};
+            if (R_FAILED(swkbdCreate(&keyboard, 0))) break;
+            swkbdConfigMakePresetDefault(&keyboard);
+            swkbdConfigSetHeaderText(&keyboard, "K380 Bluetooth address");
+            swkbdConfigSetGuideText(&keyboard, "02:11:22:33:44:55");
+            swkbdConfigSetStringLenMax(&keyboard, 17);
+            char address[24]{};
+            const auto result = swkbdShow(&keyboard, address, sizeof address);
+            swkbdClose(&keyboard);
+            if (R_SUCCEEDED(result)) {
+                if (const auto value = k380_parse_address(address, SDL_strlen(address))) {
+                    closeWhenConnected = true;
+                    switchKeyboard.pair(value);
+                } else {
+                    chooseAction("Bluetooth address", "Enter a 12-digit hexadecimal address.", {"OK"});
+                }
+            }
+            break;
+        }
+        case Button::setup: {
+            KtSetupPlan plan{};
+            if (const auto* error = ktSetupPlan(&plan)) {
+                chooseAction("KeyboardTaco setup", error, {"OK"});
+            } else if (!plan.boot_changes) {
+                installed = true;
+            } else {
+                const auto detail = std::string("Install for ") + plan.profile.name + "? The console must restart.";
+                if (chooseAction("KeyboardTaco setup", detail, {"Install", "Cancel"}) == 0) {
+                    if (const auto* error = ktSetupInstall(&plan))
+                        chooseAction("KeyboardTaco setup", error, {"OK"});
+                    else installed = true;
+                }
+            }
+            break;
+        }
+        }
+        selected = 0;
+    }
+    switchKeyboard.cancel();
+}
+#endif
 
 void App::settingsKey(SDL_Keysym key)
 {
@@ -3848,7 +4432,7 @@ void App::settingsKey(SDL_Keysym key)
     }
     if (settingsDropdown) {
         const int index = dropdownFocus.value_or(std::max(0, dropdownSelection(*settingsDropdown)));
-        const int last = dropdownLabels(*settingsDropdown).count - 1;
+        const int last = dropdownCount(*settingsDropdown) - 1;
         switch (key.sym) {
         case SDLK_ESCAPE: closeSettingsDropdown(); return;
         case SDLK_SPACE:
@@ -3906,7 +4490,10 @@ void App::settingsKey(SDL_Keysym key)
     }
 
     const auto& layout = settingsLayout();
-    if (key.sym == SDLK_RETURN || key.sym == SDLK_KP_ENTER || key.sym == SDLK_SPACE) {
+    if (key.sym == SDLK_RIGHT && (settingsFocus == fontSetting ||
+                                 (!settingsFocus && layout.first == fontSetting))) {
+        showCustomFontsFolder();
+    } else if (key.sym == SDLK_RETURN || key.sym == SDLK_KP_ENTER || key.sym == SDLK_SPACE) {
         activateSettingsRow(settingsFocus.value_or(layout.first));
     } else if (key.sym == SDLK_UP || key.sym == SDLK_DOWN || key.sym == SDLK_TAB) {
         const int direction = key.sym == SDLK_UP || (key.sym == SDLK_TAB && (key.mod & KMOD_SHIFT)) ? -1 : 1;
@@ -3967,7 +4554,7 @@ void App::clickSettings()
         const auto menu = dropdownMenu();
         if (hit(menu)) {
             const int index = (mouseY - menu.y + dropdownScroll) / touchTarget;
-            if (index < dropdownLabels(*settingsDropdown).count) chooseDropdownOption(index);
+            if (index < dropdownCount(*settingsDropdown)) chooseDropdownOption(index);
         }
         return;
     }
@@ -3983,6 +4570,12 @@ void App::clickSettings()
 
     settingsFocus.reset();
     const auto row = static_cast<SettingsRow>(index);
+    if (row == fontSetting && hit(fontFolderButton())) {
+        finishEditorWidth(true);
+        finishColor(true);
+        showCustomFontsFolder();
+        return;
+    }
     if (row == editorWidthSetting && hit(editorWidthToggle())) {
         finishColor(true);
         const int width = editorWidthInput ? parseEditorWidth(editorWidthInput->text).value_or(editorWidth) : editorWidth;
@@ -4016,6 +4609,12 @@ void App::toggleFullscreen()
     } else {
         resize();
     }
+}
+
+void App::toggleMinimalTopBar()
+{
+    minimalTopBar = !minimalTopBar;
+    saveSettings();
 }
 
 void App::toggleFocusMode()
@@ -4192,7 +4791,6 @@ void applyLinePrefix(Document& doc, std::string_view prefix, std::size_t first, 
 
 void App::apply(const Format& format, bool useLineAtEnd)
 {
-    if (tab().referenceDoc) return;
     auto& doc = document();
     const auto start = doc.selectionStart();
     const auto end = doc.selectionEnd();
@@ -4303,7 +4901,7 @@ void App::updateWriting()
     }
     if (end - begin > 100) begin = end;
     const auto word = contents.substr(begin, end - begin);
-    const bool canComplete = !tab().referenceDoc && !doc.hasSelection() && end == doc.cursor && word.size() >= 2 &&
+    const bool canComplete = !doc.hasSelection() && end == doc.cursor && word.size() >= 2 &&
                              !doc.codeLines[doc.rowAt(begin)];
     if (writing.begin == begin && writing.end == end && writing.word == word &&
         writing.canComplete == canComplete) return;
@@ -4379,7 +4977,7 @@ void App::lookupWritingAlternatives(std::string_view word)
 
 void App::applyWriting(std::string_view replacement)
 {
-    if (tab().referenceDoc || replacement.empty()) return;
+    if (replacement.empty()) return;
     document().replaceAt(writing.begin, writing.end, replacement, replacement.size());
     markChanged();
 }
@@ -4502,6 +5100,10 @@ void App::clickWriting()
 void App::shortcut(SDL_Keysym key)
 {
     if (key.sym != SDLK_LSHIFT && key.sym != SDLK_RSHIFT && key.sym != SDLK_TAB) writing.highlighted.reset();
+    if (key.sym == SDLK_F9) {
+        toggleMinimalTopBar();
+        return;
+    }
     if (key.sym == SDLK_F11) {
         toggleFullscreen();
         return;
@@ -4556,6 +5158,18 @@ void App::shortcut(SDL_Keysym key)
         return;
     }
     if (command) {
+        // Layouts such as QWERTZ report the key that types "+" (the dead acute
+        // key, Shift+"+") as a layout-specific keysym instead of SDLK_EQUALS, so
+        // the physical scancode and the typed characters are accepted as well.
+        // Shift is deliberately ignored: it is how "+" and "_" are reached.
+        const bool plusKey = key.sym == SDLK_EQUALS || key.sym == SDLK_KP_PLUS ||
+            key.sym == SDLK_PLUS ||
+            key.scancode == SDL_SCANCODE_EQUALS || key.scancode == SDL_SCANCODE_KP_PLUS;
+        const bool minusKey = key.sym == SDLK_MINUS || key.sym == SDLK_KP_MINUS ||
+            key.sym == SDLK_UNDERSCORE ||
+            key.scancode == SDL_SCANCODE_MINUS || key.scancode == SDL_SCANCODE_KP_MINUS;
+        if (plusKey) { changeTextZoom(1); return; }
+        if (minusKey) { changeTextZoom(-1); return; }
         switch (key.sym) {
         case SDLK_q:
             // Ctrl+Q shows the sidebar again; Command+Q stays free for the system quit.
@@ -4588,7 +5202,6 @@ void App::shortcut(SDL_Keysym key)
                 }
                 return;
             }
-            if (key.sym == SDLK_x && tab().referenceDoc) return;
             if (document().hasSelection()) {
                 SDL_SetClipboardText(std::string(document().selected()).c_str());
                 if (key.sym == SDLK_x) {
@@ -4682,12 +5295,10 @@ void App::shortcut(SDL_Keysym key)
     }
     case SDLK_RETURN:
     case SDLK_KP_ENTER:
-        if (tab().referenceDoc) return;
         if (extend || !continueList(document())) document().replace("\n");
         markChanged();
         break;
     case SDLK_TAB:
-        if (tab().referenceDoc) return;
         if (indentList(document(), extend)) {
             markChanged();
             break;
@@ -4700,7 +5311,6 @@ void App::shortcut(SDL_Keysym key)
         break;
     case SDLK_BACKSPACE:
     case SDLK_DELETE: {
-        if (tab().referenceDoc) return;
         auto begin = document().selectionStart();
         auto end = document().selectionEnd();
         if (begin == end) {
@@ -4842,7 +5452,7 @@ void App::click(int clicks, bool fromTouch)
         }
     }
 
-    for (std::size_t i = firstToolbarButton(); i < toolbar.size(); ++i) {
+    for (std::size_t i = 0; i < toolbar.size(); ++i) {
         if (hit(toolbarRect(i))) {
             const auto tool = toolbar[i].action;
             if (settings && tool != Action::settings && tool != Action::onigiri) dismissSettings();
@@ -4907,7 +5517,7 @@ void App::click(int clicks, bool fromTouch)
         if (panel == Panel::format && index < formats.size()) {
             apply(formats[index], true);
         } else if (panel == Panel::outline) {
-            const auto items = headings();
+            const auto& items = headings();
             if (index < items.size()) {
                 document().move(document().lines[items[index].row]);
                 tab().caretAtWrapEnd = false;
@@ -4993,7 +5603,7 @@ bool App::clickLink(bool webLinks)
     fs::path file;
     if (!target.empty()) {
         auto relative = fs::u8path(target);
-        if (relative.is_absolute() || relative.has_root_name()) {
+        if (absolutePath(relative) || relative.has_root_name()) {
             setStatus("Note links use local relative paths.");
             return true;
         }
@@ -5040,7 +5650,6 @@ bool App::clickLink(bool webLinks)
 
 bool App::clickTask()
 {
-    if (tab().referenceDoc) return false;
     if (SDL_GetModState() & KMOD_SHIFT) return false;
     const auto row = taskAtPointer();
     if (!row || !toggleTask(document(), *row)) return false;
@@ -5339,11 +5948,14 @@ void App::drawToolbar()
     const auto& ink = palette();
     if (!focusMode) {
         canvas.fill({0, 0, width, topHeight}, ink.top);
-        if (toolbarTarget() == touchTarget) canvas.fill({toolbarRect(toolbarRightStart + 1).x - 5, 13, 1, 30}, ink.border);
+        if (!minimalTopBar && toolbarTarget() == touchTarget) {
+            canvas.fill({toolbarRect(toolbarRightStart + 1).x - 5, 13, 1, 30}, ink.border);
+        }
         canvas.fill({0, topHeight - 1, width, 1}, ink.border);
     }
-    for (std::size_t i = firstToolbarButton(); i < toolbar.size(); ++i) {
+    for (std::size_t i = 0; i < toolbar.size(); ++i) {
         const auto button = toolbarRect(i);
+        if (SDL_RectEmpty(&button)) continue;
         const auto tool = toolbar[i].action;
         const bool active = (tool == Action::format && sidebar && panel == Panel::format) ||
                             (tool == Action::files && sidebar && panel == Panel::files) ||
@@ -5363,8 +5975,8 @@ void App::drawToolbar()
                     disabled ? ink.muted : (accented ? ink.accent : ink.text));
     }
     if (focusMode) return;
-    const auto leftEnd = toolbarRect(toolbarRightStart - 1);
-    if (toolbarTarget() == touchTarget) {
+    const auto leftEnd = toolbarRect(lastLeftToolbarButton());
+    if (!minimalTopBar && toolbarTarget() == touchTarget) {
         canvas.fill({leftEnd.x - 6, 13, 1, 30}, ink.border);
         canvas.fill({toolbarRect(toolbarRightStart + 3).x - 6, 13, 1, 30}, ink.border);
     }
@@ -5424,7 +6036,7 @@ void App::drawSidebar()
     const int listBottom = height - (showingOutline && showCounts ? outlineFooterHeight : 0);
     const SDL_Rect clip{0, listTop, side - 2, std::max(0, listBottom - listTop)};
     SDL_RenderSetClipRect(canvas.renderer, &clip);
-    const auto outline = showingOutline ? headings() : std::vector<Heading>{};
+    const auto& outline = showingOutline ? headings() : outlineCache;
     const auto count = showingOutline ? outline.size() : formats.size();
     if (showingOutline) {
         const int maxScroll = std::max(0, static_cast<int>(count) * itemHeight - clip.h);
@@ -5460,7 +6072,7 @@ void App::drawWriting()
     const auto wordRow = writingWordRow();
     const std::string_view word = writing.word;
     const std::string_view completion = writing.completion;
-    if (!completion.empty() && !tab().referenceDoc && hit(wordRow)) canvas.fill(wordRow, ink.hover);
+    if (!completion.empty() && hit(wordRow)) canvas.fill(wordRow, ink.hover);
     if (word.empty()) {
         canvas.text("*", 16, wordRow.y + 11, 15, ink.muted);
     } else if (!completion.empty() && completion.substr(0, word.size()) == word) {
@@ -5506,7 +6118,7 @@ void App::drawWriting()
         if (y >= bottom) break;
         const SDL_Rect row{5, y, side - 11, writingRowHeight};
         const bool active = writing.highlighted == index;
-        if (active || (!tab().referenceDoc && mouseY >= writingListTop && mouseY < bottom && hit(row))) {
+        if (active || (mouseY >= writingListTop && mouseY < bottom && hit(row))) {
             canvas.fill(row, active ? ink.active : ink.hover);
         }
         if (translating) SDL_RenderSetClipRect(canvas.renderer, &terms);
@@ -5590,6 +6202,7 @@ void App::drawFileSidebar()
     constexpr std::array glyphs{PhosphorIcons::Icon::filePlus, PhosphorIcons::Icon::folder,
                                  PhosphorIcons::Icon::save, PhosphorIcons::Icon::stackMinus};
     constexpr std::array tooltips{"New document", "Open file or folder", "Save document", "Clear closed history"};
+    constexpr std::array shortcuts{"", "O", "S", ""};
     const bool canClear = std::any_of(files.begin(), files.end(), [&](const auto& file) { return !openIndex(file); });
     int hovered = -1;
     for (std::size_t i = 0; i < glyphs.size(); ++i) {
@@ -5653,16 +6266,19 @@ void App::drawFileSidebar()
         canvas.icon(PhosphorIcons::Icon::close, close.x + close.w / 2, close.y + close.h / 2, ink.muted);
     }
     SDL_RenderSetClipRect(canvas.renderer, nullptr);
-    if (hit(add)) canvas.fill(add, ink.hover);
+    const bool addHovered = hit(add);
+    if (addHovered) canvas.fill(add, ink.hover);
     canvas.icon(PhosphorIcons::Icon::plus, add.x + add.w / 2, add.y + add.h / 2, ink.accent);
 
-    if (hovered >= 0) {
-        const auto rect = fileToolbarRect(static_cast<std::size_t>(hovered));
-        const auto* label = tooltips[hovered];
+    if (hovered >= 0 || addHovered) {
+        const auto rect = addHovered ? add : fileToolbarRect(static_cast<std::size_t>(hovered));
+        const auto label = addHovered ? shortcutTooltip("New unsaved tab", "N")
+                                      : shortcutTooltip(tooltips[hovered], shortcuts[hovered]);
         const auto popupWidth = static_cast<int>(std::ceil(canvas.width(label, 15))) + 20;
         const int x = std::min(rect.x, side - popupWidth - 4);
-        canvas.fill({x, rect.y + rect.h + 3, popupWidth, 28}, ink.hover);
-        canvas.text(label, x + 10, rect.y + rect.h + 6, 15, ink.text);
+        const int y = addHovered ? rect.y - 31 : rect.y + rect.h + 3;
+        canvas.fill({x, y, popupWidth, 28}, ink.hover);
+        canvas.text(label, x + 10, y + 3, 15, ink.text);
     }
 }
 
@@ -5672,7 +6288,7 @@ void App::drawDocument()
     const auto area = writingColumn();
     const auto activeRow = document().rowAt(document().cursor);
     const auto offset = document().cursor - document().lines[activeRow];
-    const bool checkSpelling = writingView == WritingView::spelling && !tab().referenceDoc;
+    const bool checkSpelling = writingView == WritingView::spelling;
     const int limit = std::max(0, lineTop(document().lines.size()) - area.h + 8);
     tab().scrollY = std::clamp(tab().scrollY, 0, limit);
     if (revealCursor) {
@@ -5938,6 +6554,20 @@ void App::drawColorSetting(std::size_t index, bool overPopup)
 }
 
 
+std::string fitSettingsLabel(Canvas& canvas, std::string_view text, int size, int style, float width)
+{
+    if (canvas.width(text, size, style) <= width) return std::string(text);
+
+    while (!text.empty()) {
+        std::size_t end = text.size() - 1;
+        while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
+        text.remove_suffix(text.size() - end);
+        auto shortened = std::string(text) + "…";
+        if (canvas.width(shortened, size, style) <= width) return shortened;
+    }
+    return {};
+}
+
 void App::drawSettings()
 {
     const auto& ink = palette();
@@ -5950,17 +6580,18 @@ void App::drawSettings()
 
     if (settingsDropdown) {
         const auto menu = dropdownMenu();
-        const auto options = dropdownLabels(*settingsDropdown);
+        const int count = dropdownCount(*settingsDropdown);
         const int selected = dropdownSelection(*settingsDropdown);
         SDL_RenderSetClipRect(canvas.renderer, &menu);
-        for (int i = dropdownScroll / touchTarget; i < options.count; ++i) {
+        for (int i = dropdownScroll / touchTarget; i < count; ++i) {
             const SDL_Rect row{menu.x, menu.y + i * touchTarget - dropdownScroll, menu.w, touchTarget};
             if (row.y >= menu.y + menu.h) break;
             const bool checked = i == selected;
             const bool focused = dropdownFocus == i;
             canvas.fill(row, checked || focused ? ink.selection : hit(menu) && hit(row) ? ink.hover : ink.background);
-            canvas.text(options[i], row.x + 12, row.y + 13, 16, ink.text,
-                        checked ? TTF_STYLE_BOLD : TTF_STYLE_NORMAL);
+            const int style = checked ? TTF_STYLE_BOLD : TTF_STYLE_NORMAL;
+            const auto label = fitSettingsLabel(canvas, dropdownLabel(*settingsDropdown, i), 16, style, row.w - 48.f);
+            canvas.text(label, row.x + 12, row.y + 13, 16, ink.text, style);
             if (checked) {
                 const int x = row.x + row.w - 23;
                 const int y = row.y + row.h / 2;
@@ -5989,12 +6620,24 @@ void App::drawSettings()
             const bool hovered = overPopup && hit(rect);
             const bool focused = settingsFocus == row;
             if (row == themeSetting || row == fontSetting || row == autosaveSetting) {
-                const SDL_Rect field{rect.x, rect.y + 3, rect.w, rect.h - 6};
-                canvas.fill(field, hovered || focused ? ink.indicator : ink.muted);
+                SDL_Rect field{rect.x, rect.y + 3, rect.w, rect.h - 6};
+                if (row == fontSetting) {
+                    const auto button = fontFolderButton();
+                    const bool folderHovered = overPopup && hit(button);
+                    field.w -= button.w + 6;
+                    canvas.fill(button, folderHovered ? ink.indicator : ink.muted);
+                    canvas.fill({button.x + 1, button.y + 1, button.w - 2, button.h - 2},
+                                folderHovered ? ink.hover : ink.background);
+                    canvas.icon(PhosphorIcons::Icon::folder, button.x + button.w / 2,
+                                button.y + button.h / 2, ink.accent);
+                }
+                const bool fieldActive = (overPopup && hit(field)) || focused;
+                canvas.fill(field, fieldActive ? ink.indicator : ink.muted);
                 canvas.fill({field.x + 1, field.y + 1, field.w - 2, field.h - 2},
-                            hovered || focused ? ink.hover : ink.background);
+                            fieldActive ? ink.hover : ink.background);
                 const int selected = dropdownSelection(row);
-                const auto* value = selected < 0 ? "Custom font" : dropdownLabels(row)[selected];
+                const auto value = fitSettingsLabel(canvas, selected < 0 ? "Custom font" : dropdownLabel(row, selected),
+                                                    15, TTF_STYLE_NORMAL, field.w - 60.f - canvas.width(label, 16));
                 canvas.text(label, field.x + 10, rect.y + 12, 16, ink.text);
                 canvas.text(value, field.x + field.w - 39 - canvas.width(value, 15), rect.y + 12, 15, ink.text);
                 canvas.icon(PhosphorIcons::Icon::down, field.x + field.w - 18, rect.y + rect.h / 2, ink.muted);
@@ -6008,12 +6651,29 @@ void App::drawSettings()
 #endif
             if (!informational && (focused || hovered)) canvas.fill(rect, ink.hover);
             const auto shade = informational ? ink.muted : row == resetColorsSetting ? ink.accent : ink.text;
+#ifdef __SWITCH__
+            if (row == keyboardSetting) {
+                const int x = rect.x + 7, y = rect.y + 14;
+                canvas.color(ink.accent);
+                const SDL_Rect outline{x, y, 24, 16};
+                SDL_RenderDrawRect(canvas.renderer, &outline);
+                for (int line = 0; line < 2; ++line)
+                    for (int key = 0; key < 5; ++key)
+                        canvas.fill({x + 3 + key * 4, y + 3 + line * 4, 2, 2}, ink.accent);
+                canvas.fill({x + 6, y + 11, 12, 2}, ink.accent);
+                canvas.text(label, x + 34, rect.y + 12, 16, shade);
+                const auto* state = switchKeyboard.connected() ? "Connected" :
+                                    switchKeyboard.available() ? "Disconnected" : "Setup required";
+                canvas.text(state, rect.x + rect.w - canvas.width(state, 14) - 6, rect.y + 13, 14, ink.muted);
+                continue;
+            }
+#endif
             canvas.text(label, rect.x + 5, rect.y + 12, 16, shade);
-            if (row == focusSetting || row == fullscreenSetting) {
-                const auto* key = row == focusSetting ? "F10" : "F11";
+            if (row == minimalTopBarSetting || row == focusSetting || row == fullscreenSetting) {
+                const auto* key = row == minimalTopBarSetting ? "F9" : row == focusSetting ? "F10" : "F11";
                 canvas.text(key, rect.x + rect.w - canvas.width(key, 14) - 6, rect.y + 13, 14, ink.muted);
-            } else if (settingsPage == SettingsPage::root || row == shortcutsSetting ||
-                       row == creditsSetting) {
+            } else if (settingsPage == SettingsPage::root || row == welcomeSetting ||
+                       row == shortcutsSetting || row == creditsSetting) {
                 canvas.icon(PhosphorIcons::Icon::arrowRight, rect.x + rect.w - 18, rect.y + rect.h / 2, ink.muted);
             }
         }
@@ -6035,6 +6695,16 @@ void App::drawSettings()
         const int thumb = track * track / (track + limit);
         const int y = popup.y + settingsRowTop + activeSettingsScroll() * (track - thumb) / limit;
         canvas.fill({popup.x + popup.w - 6, y, 3, thumb}, ink.muted);
+    }
+
+    if (settingsPage == SettingsPage::editorTheme && !settingsDropdown && !colorPicker &&
+        hit(body) && hit(fontFolderButton())) {
+        constexpr std::string_view label = "Open folder for custom fonts";
+        const auto button = fontFolderButton();
+        const int tipWidth = static_cast<int>(std::ceil(canvas.width(label, 15))) + 20;
+        const SDL_Rect tip{button.x + button.w - tipWidth, button.y + button.h + 4, tipWidth, 28};
+        canvas.fill(tip, ink.hover);
+        canvas.text(label, tip.x + 10, tip.y + 6, 15, ink.text);
     }
 
     if (colorPicker) {
@@ -6170,10 +6840,10 @@ void App::draw(bool present)
         for (std::size_t i = 0; i < toolbar.size(); ++i) {
             const auto rect = toolbarRect(i);
             if (!hit(rect)) continue;
-            const char* label = toolbar[i].name;
-            if (toolbar[i].action == Action::mode) {
-                label = mode == Mode::edit ? "Edit · Switch to Live" : "Live · Switch to Edit";
-            }
+            const auto& button = toolbar[i];
+            const auto label = button.action == Action::mode
+                ? (mode == Mode::edit ? "Edit · Switch to Live" : "Live · Switch to Edit")
+                : shortcutTooltip(button.name, button.shortcut, button.action == Action::sidebar);
             const int popupWidth = canvas.width(label, 15) + 22;
             const int left = std::clamp(rect.x, 6, std::max(6, width - popupWidth - 6));
             canvas.fill({left, topHeight + 4, popupWidth, 29}, ink.hover);
@@ -6212,12 +6882,21 @@ void App::handleGamepadDevice(const SDL_Event& event)
 
 int App::run(const fs::path& initialFile, const fs::path& fontOverride)
 {
+#ifdef __SWITCH__
+    enableGamepads();
+    switchKeyboard.setForeground(appletGetFocusState() == AppletFocusState_InFocus);
+#endif
     if (!canvas.font(22)) canvas = Canvas(canvas.renderer, systemFontPath());
     if (!canvas.font(22)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Could not load font",
                                  TTF_GetError(), window);
         return 1;
     }
+    const auto settingsFile = settingsPath();
+    std::error_code settingsError;
+    const bool firstLaunch = !settingsFile.empty() && !fs::exists(settingsFile, settingsError) && !settingsError;
+    refreshCustomFonts();
+    applyEditorFont(0);
     loadSettings();
     if (!fontOverride.empty()) {
         Canvas custom(canvas.renderer, fontOverride);
@@ -6226,10 +6905,16 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
             return 1;
         }
         editorTypeface.emplace(std::move(custom));
-        customEditorFont = true;
+        editorFontOverride = true;
     }
     loadHistory(true);
     expireTemporaryDrafts(historyTime());
+    if (firstLaunch) {
+#ifndef __SWITCH__
+        openReference(ReferenceDoc::welcome);
+#endif
+        saveSettings();
+    }
     if (!initialFile.empty()) openPath(initialFile);
     resize();
     const std::unique_ptr<SDL_Cursor, decltype(&SDL_FreeCursor)> textCursor(
@@ -6243,8 +6928,7 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
         const bool selecting = dragging || (touch && touch->phase == TouchPhase::selecting);
         const bool dragOutside = selecting && !hit(editorArea());
         // Include keystrokes queued during startup in the first frame.
-        const bool hasEvent = firstFrame ? SDL_PollEvent(&event) != 0
-                                        : SDL_WaitEventTimeout(&event, waitTimeout(Clock::now())) != 0;
+        const bool hasEvent = waitForInput(event, firstFrame ? 0 : waitTimeout(Clock::now()));
         if (hasEvent) {
             do {
                 if (isCloseRequest(event)) {
@@ -6309,6 +6993,12 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                     handleGamepadDevice(event);
                     break;
                 case SDL_CONTROLLERBUTTONDOWN:
+#ifdef __SWITCH__
+                    if (event.cbutton.button == SDL_CONTROLLER_BUTTON_START) {
+                        action(Action::onigiri);
+                        break;
+                    }
+#endif
                     if (inlineRename) shortcut(dialogKey(event));
                     else if (settings) {
                         const auto key = dialogKey(event);
@@ -6316,8 +7006,8 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                     }
                     break;
                 case SDL_KEYDOWN:
-                    if (!event.key.repeat ||
-                        (event.key.keysym.sym != SDLK_F10 && event.key.keysym.sym != SDLK_F11)) {
+                    if (!event.key.repeat || (event.key.keysym.sym != SDLK_F9 &&
+                        event.key.keysym.sym != SDLK_F10 && event.key.keysym.sym != SDLK_F11)) {
                         shortcut(event.key.keysym);
                     }
                     break;
@@ -6370,14 +7060,21 @@ int run(int argc, char* argv[])
     fs::path initialFile;
     for (int i = 1; i < argc; ++i) {
         const auto path = fs::u8path(argv[i]);
-        if (path.extension() == ".ttf" || path.extension() == ".otf") fontPath = path;
+        if (isEditorFontFile(path)) fontPath = path;
         else initialFile = path;
     }
     const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
         SDL_CreateWindow("OniMD", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                          1280, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI), SDL_DestroyWindow);
     if (!window) return 1;
+#ifdef __SWITCH__
+    // Keep the editor open for physical typing. The Switch SDL driver opens
+    // its inline system keyboard when text input is started.
+    SDL_StopTextInput();
+    SDL_EventState(SDL_TEXTINPUT, SDL_ENABLE);
+#else
     SDL_StartTextInput();
+#endif
     if (auto* iconData = SDL_RWFromConstMem(onimdWindowIcon, sizeof onimdWindowIcon)) {
         const std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)> icon(SDL_LoadBMP_RW(iconData, 1),
                                                                          SDL_FreeSurface);
@@ -6395,6 +7092,10 @@ int run(int argc, char* argv[])
 
 int main(int argc, char* argv[])
 {
+#ifdef __SWITCH__
+    if (R_FAILED(romfsInit())) return 1;
+    SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+#endif
     SDL_SetMainReady();
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "1");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
@@ -6414,5 +7115,8 @@ int main(int argc, char* argv[])
     }
     TTF_Quit();
     SDL_Quit();
+#ifdef __SWITCH__
+    romfsExit();
+#endif
     return result;
 }

@@ -2,7 +2,7 @@
 
 #include <cctype>
 #include <fstream>
-#include <iterator>
+#include <array>
 #include <utility>
 
 #ifdef _WIN32
@@ -83,27 +83,38 @@ std::string_view Document::selected() const
     return std::string_view(text).substr(selectionStart(), selectionEnd() - selectionStart());
 }
 
+namespace {
+
+Document::Statistics countText(std::string_view text)
+{
+    Document::Statistics counts;
+    bool inWord = false;
+    const auto next = [&](std::size_t offset) {
+        while (++offset < text.size() && continuation(text[offset])) {}
+        return offset;
+    };
+    for (std::size_t offset = 0; offset < text.size();) {
+        const auto end = next(offset);
+        const auto character = text.substr(offset, end - offset);
+        const bool word = isWordCharacter(character);
+        const bool connector = character == "'" || character == "’" || character == "-" || character == "_";
+        ++counts.characters;
+        if (word && !inWord) ++counts.words;
+        inWord = word || (connector && inWord && end < text.size() &&
+                          isWordCharacter(text.substr(end, next(end) - end)));
+        offset = end;
+    }
+    return counts;
+}
+
+} // namespace
+
 Document::Statistics Document::statistics() const
 {
-    if (!cachedStatistics) {
-        Statistics counts;
-        bool inWord = false;
-        const std::string_view contents(text);
-        for (Position offset = 0; offset < text.size();) {
-            const auto end = next(offset);
-            const auto character = contents.substr(offset, end - offset);
-            const bool word = isWordCharacter(character);
-            const bool connector = character == "'" || character == "’" || character == "-" || character == "_";
-            ++counts.characters;
-            if (word && !inWord) ++counts.words;
-            inWord = word || (connector && inWord && end < text.size() &&
-                              isWordCharacter(contents.substr(end, next(end) - end)));
-            offset = end;
-        }
-        cachedStatistics = counts;
-    }
+    if (!cachedStatistics) cachedStatistics = countText(text);
     return *cachedStatistics;
 }
+
 std::string_view Document::line(Position row) const
 {
     const auto end = row + 1 < lines.size() ? lines[row + 1] - 1 : text.size();
@@ -220,24 +231,95 @@ bool isHorizontalRule(std::string_view line)
 void Document::indexLines()
 {
     cachedStatistics.reset();
+    const auto oldSize = lines.size();
     lines.assign(1, 0);
     for (auto newline = text.find('\n'); newline != std::string::npos;
          newline = text.find('\n', newline + 1)) {
         lines.push_back(newline + 1);
     }
 
-    codeLines.clear();
-    codeLines.reserve(lines.size());
-    listItems.clear();
-    listItems.reserve(lines.size());
-    ListNumbering numbers;
+    codeLines.assign(lines.size(), false);
     fenceLines.assign(lines.size(), false);
     commentRanges.clear();
     commentRanges.resize(lines.size());
-    std::size_t fenceLength = 0;
-    bool inComment = false;
-    char fence = '\0';
-    for (Position row = 0; row < lines.size(); ++row) {
+    listItems.assign(lines.size(), std::nullopt);
+    markdownStates.assign(lines.size(), {});
+    indexMarkdown(0, lines.size());
+    lastLineChange = {lastLineChange.revision + 1, 0, oldSize, lines.size()};
+}
+
+void Document::applyEdit(Position begin, Position removed, const std::string& inserted)
+{
+    const auto first = rowAt(begin);
+    const auto oldEnd = rowAt(begin + removed) + 1;
+    const auto oldSize = lines.size();
+    const auto startByte = lines[first];
+    const auto oldEndByte = oldEnd == oldSize ? text.size() : lines[oldEnd];
+    // Match the full scan even for malformed UTF-8 crossing a line boundary.
+    const auto isCountBoundary = [&](Position byte) {
+        return byte == 0 || byte == text.size() || !continuation(text[byte]);
+    };
+    Statistics before;
+    if (cachedStatistics && isCountBoundary(startByte) && isCountBoundary(oldEndByte)) {
+        before = countText(std::string_view(text).substr(startByte, oldEndByte - startByte));
+    } else {
+        cachedStatistics.reset();
+    }
+    text.replace(begin, removed, inserted);
+
+    std::vector<Position> added;
+    for (auto newline = inserted.find('\n'); newline != std::string::npos;
+         newline = inserted.find('\n', newline + 1)) {
+        added.push_back(begin + newline + 1);
+    }
+    const auto newEnd = first + 1 + added.size();
+    if (newEnd != oldEnd) {
+        const auto splice = [&](auto& entries, const auto& empty) {
+            entries.erase(entries.begin() + first, entries.begin() + oldEnd);
+            entries.insert(entries.begin() + first, newEnd - first, empty);
+        };
+        splice(codeLines, false);
+        splice(fenceLines, false);
+        splice(commentRanges, decltype(commentRanges)::value_type{});
+        splice(listItems, std::nullopt);
+        splice(markdownStates, MarkdownState{});
+        lines.erase(lines.begin() + first + 1, lines.begin() + oldEnd);
+        lines.insert(lines.begin() + first + 1, added.begin(), added.end());
+    } else {
+        std::copy(added.begin(), added.end(), lines.begin() + first + 1);
+    }
+    if (removed != inserted.size()) {
+        for (auto row = newEnd; row < lines.size(); ++row) {
+            lines[row] = lines[row] - removed + inserted.size();
+        }
+    }
+
+    if (cachedStatistics) {
+        const auto endByte = newEnd == lines.size() ? text.size() : lines[newEnd];
+        if (isCountBoundary(startByte) && isCountBoundary(endByte)) {
+            const auto after = countText(std::string_view(text).substr(startByte, endByte - startByte));
+            cachedStatistics->characters = cachedStatistics->characters - before.characters + after.characters;
+            cachedStatistics->words = cachedStatistics->words - before.words + after.words;
+        } else {
+            cachedStatistics.reset();
+        }
+    }
+
+    auto restart = first;
+    while (restart > 0 && markdownStates[restart - 1].inList) --restart;
+    const auto parsedEnd = indexMarkdown(restart, newEnd);
+    lastLineChange = {lastLineChange.revision + 1, restart,
+                      oldSize - (lines.size() - parsedEnd), parsedEnd};
+}
+
+Document::Position Document::indexMarkdown(Position first, Position changedEnd)
+{
+    ListNumbering numbers;
+    auto [fenceLength, fence, inComment, inList] = first ? markdownStates[first - 1] : MarkdownState{};
+    for (Position row = first; row < lines.size(); ++row) {
+        const auto previous = markdownStates[row];
+        auto& comments = commentRanges[row];
+        comments.clear();
         const auto value = line(row);
         const auto first = value.find_first_not_of(' ');
         const char sign = first <= 3 ? value[first] : '\0';
@@ -252,12 +334,12 @@ void Document::indexLines()
         const bool closes = fence && sign == fence && length >= fenceLength &&
             (after == std::string_view::npos || value.find_first_not_of(" \t", after) == std::string_view::npos);
         const bool code = fence || opens;
-        codeLines.push_back(code);
+        codeLines[row] = code;
         fenceLines[row] = opens || closes;
         if (opens) { fence = sign; fenceLength = length; }
-        if (closes) fence = '\0';
+        if (closes) { fence = '\0'; fenceLength = 0; }
 
-        if (!code) {
+        if (!code && (inComment || value.find('%') != std::string_view::npos)) {
             for (Position i = 0; i < value.size();) {
                 if (inComment || value.substr(i, 2) == "%%") {
                     const auto end = value.find("%%", i + (inComment ? 0 : 2));
@@ -265,7 +347,7 @@ void Document::indexLines()
                     inComment = end == std::string_view::npos && multiline;
                     if (end == std::string_view::npos && !inComment) break;
                     const auto stop = inComment ? value.size() : end + 2;
-                    commentRanges[row].emplace_back(i, stop);
+                    comments.emplace_back(i, stop);
                     i = stop;
                 } else if (value[i] == '\\') {
                     i += 2;
@@ -286,12 +368,22 @@ void Document::indexLines()
             }
         }
         auto item = code || isHorizontalRule(value) ||
-            (!commentRanges[row].empty() && commentRanges[row].front().first == 0)
+            (!comments.empty() && comments.front().first == 0)
             ? std::nullopt : parseListItem(value);
-        if (item) numbers.add(*item);
-        else if (value.find_first_not_of(" \t") != std::string_view::npos) numbers.reset();
-        listItems.push_back(item);
+        if (item) {
+            numbers.add(*item);
+            inList = true;
+        } else if (value.find_first_not_of(" \t") != std::string_view::npos) {
+            numbers.reset();
+            inList = false;
+        }
+        listItems[row] = item;
+        markdownStates[row] = {fenceLength, fence, inComment, inList};
+        if (row >= changedEnd && !inList && !previous.inList &&
+            fence == previous.fence && fenceLength == previous.fenceLength &&
+            inComment == previous.inComment) return row + 1;
     }
+    return lines.size();
 }
 
 void Document::replace(std::string_view value, EditGroup group)
@@ -349,10 +441,9 @@ void Document::replaceRange(Position begin, Position end, std::string_view value
     }), markdownPairs.end());
     if (newPair) markdownPairs.push_back(*newPair);
     change.pairsAfter = markdownPairs;
-    text.replace(change.at, change.removed.size(), change.inserted);
+    applyEdit(change.at, change.removed.size(), change.inserted);
     cursor = change.cursorAfter;
     anchor = change.anchorAfter;
-    indexLines();
     const auto now = std::chrono::steady_clock::now();
     bool merged = false;
     if (group != EditGroup::separate && group == lastGroup && !undoHistory.empty() &&
@@ -416,10 +507,9 @@ void Document::undo()
     auto change = std::move(undoHistory.back());
     undoHistory.pop_back();
     markdownPairs = change.pairsBefore;
-    text.replace(change.at, change.inserted.size(), change.removed);
+    applyEdit(change.at, change.inserted.size(), change.removed);
     cursor = change.cursorBefore;
     anchor = change.anchorBefore;
-    indexLines();
     redoHistory.push_back(std::move(change));
 }
 
@@ -432,16 +522,16 @@ void Document::redo()
     auto change = std::move(redoHistory.back());
     redoHistory.pop_back();
     markdownPairs = change.pairsAfter;
-    text.replace(change.at, change.removed.size(), change.inserted);
+    applyEdit(change.at, change.removed.size(), change.inserted);
     cursor = change.cursorAfter;
     anchor = change.anchorAfter;
-    indexLines();
     undoHistory.push_back(std::move(change));
 }
 
 void Document::reset(std::string value, std::filesystem::path file)
 {
-    text = normalizeText(value);
+    text = value.compare(0, 3, "\xEF\xBB\xBF") == 0 || value.find('\r') != std::string::npos
+        ? normalizeText(value) : std::move(value);
     path = std::move(file);
     move(0);
     undoHistory.clear();
@@ -456,8 +546,13 @@ bool readMarkdown(const std::filesystem::path& file, std::string& contents)
     if (!input) {
         return false;
     }
-    contents.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-    return !input.bad();
+    contents.clear();
+    std::array<char, 64 * 1024> buffer;
+    while (input.read(buffer.data(), buffer.size())) {
+        contents.append(buffer.data(), buffer.size());
+    }
+    contents.append(buffer.data(), static_cast<std::size_t>(input.gcount()));
+    return input.eof() && !input.bad();
 }
 
 bool writeMarkdown(const std::filesystem::path& file, const std::string& contents)
