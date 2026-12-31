@@ -12,6 +12,9 @@
 #include <string_view>
 #include <vector>
 
+inline constexpr auto switchArrowRepeatDelay = std::chrono::milliseconds(240);
+inline constexpr auto switchArrowRepeatInterval = std::chrono::milliseconds(25);
+
 class SwitchKeyboard {
 public:
     using Clock = std::chrono::steady_clock;
@@ -36,6 +39,9 @@ public:
     bool available() const { return input.session != INVALID_HANDLE; }
     bool connected() const { return channelOpen; }
     bool canChangeAddress() const { return addressRefresh; }
+    bool hasServiceManagerInput() const { return managedInput; }
+    bool needsSetup() const;
+    std::string inputProblem() const;
     bool connectionCompleted() const { return completed; }
     u64 address() const { return target; }
     Activity activity() const { return operation; }
@@ -53,8 +59,10 @@ public:
 
 private:
     Service input{};
-    Service scan{};
     Event coreEvent{};
+    Result inputResult = 0;
+    bool inputProtocolMismatch = false;
+    bool managedInput = false;
     bool driver = false;
     bool manager = false;
     bool foreground = false;
@@ -64,6 +72,7 @@ private:
     bool automaticConnect = false;
     bool caps = false;
     bool inquiryStarted = false;
+    bool scanCapture = false;
     u64 target = 0;
     u64 pendingAddress = 0;
     Activity operation = Activity::idle;
@@ -73,6 +82,7 @@ private:
     std::vector<Device> candidates;
     Clock::time_point deadline{};
     Clock::time_point nextService{};
+    Clock::time_point nextInputPoll{};
     Clock::time_point nextStateCheck{};
     Clock::time_point tryHidAt{};
     bool bondWasAbsent = false;
@@ -84,6 +94,7 @@ private:
     Clock::time_point repeatAt{};
 
     bool openInput();
+    void closeInput();
     bool openDriver(bool notifications);
     void closeDriver();
     void pollInput(bool acceptKeys, Clock::time_point now);
@@ -91,6 +102,7 @@ private:
     void pollBluetooth(Clock::time_point now);
     void addDevice(BtdrvAddress address, std::string_view name);
     void readScanResults();
+    void closeScanCapture();
     void finishScan();
     void beginPairing();
     void beginConnection(bool alreadyRequested);

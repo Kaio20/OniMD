@@ -6,7 +6,7 @@ Customize the logo with the editable [v3 OniMD.svg](Meine%20Designs/v3%20OniMD.s
 
 ## Obsidian-inspired editing
 
-OniMD opens in Live and remembers the editor mode, zoom, and sidebar layout. Live renders Markdown as you write. Move the caret inside formatted text or into the whitespace next to it to see both delimiters. Moving into the source prefix of a heading, quote or list reveals its marker. Edit shows the Markdown source throughout the document. Text wraps automatically in Edit and Live. Enter a value from 320 to 2400 px under **Settings → Editor → Editor width**. New installations start in Full width. The adjacent alignment icon switches between Full width and the saved pixel width, which defaults to 960 px. New installations start at 80% editor zoom. The toolbar uses [Phosphor Regular icons](https://phosphoricons.com/).
+OniMD opens in Live and remembers the editor mode, zoom, and sidebar layout. Live renders Markdown as you write. Move the caret inside formatted text or into the whitespace next to it to see both delimiters. Moving into the source prefix of a heading, quote or list reveals its marker. Edit applies Markdown formatting and keeps every Markdown marker visible. Text wraps automatically in Edit and Live. Enter a value from 320 to 2400 px under **Settings → Editor → Editor width**. New installations start in Full width. The adjacent alignment icon switches between Full width and the saved pixel width, which defaults to 960 px. New installations start at 80% editor zoom. The toolbar uses [Phosphor Regular icons](https://phosphoricons.com/).
 
 The Outline footer shows words first and characters second. Character totals include spaces and line breaks. Toggle the footer with **Settings → Editor → Count words and characters**.
 
@@ -22,7 +22,7 @@ The books button opens **Dictionary Folder**. A custom folder can contain `de.ts
 
 ## Touch
 
-Tap toolbar buttons, file rows or Live checkboxes to activate them. Swipe the editor, sidebar or Settings to scroll. You can also drag the editor scrollbar or tap its track to jump. Touch and hold a word to select it, then use the touch menu to cut, copy, paste or select all. Under **Settings → Editor**, toggle **Editor scrollbar** or change **UI scale** between 100% and 125%. Switch starts at 125%, and desktop starts at 100%. Change the document text size independently with the toolbar buttons, Ctrl+Plus / Ctrl+Minus, or Ctrl+mouse wheel.
+Tap toolbar buttons, file rows or Live checkboxes to activate them. Swipe the editor, sidebar, Settings or the file picker to scroll. Drag the editor scrollbar or tap its track to jump. Double-tap a word or touch and hold it to open the selection menu for cutting, copying, pasting or selecting all. In the file picker, double-tap a file to open it. Under **Settings → Editor**, toggle **Editor scrollbar** or change **UI scale** between 100% and 125%. Switch starts at 125%, and desktop starts at 100%. Change the document text size independently with the toolbar buttons, Ctrl+Plus / Ctrl+Minus, or Ctrl+mouse wheel.
 
 ## Lists and tasks
 
@@ -36,7 +36,7 @@ Live supports `==highlights==`, `%%comments%%`, tasks and local note links such 
 
 ## Documents
 
-By default the Files sidebar lists open documents. The current document has a stronger highlight. Closed files in the history have no colored background. Use New Document at the top to choose a save location first. The plus below the list creates an untitled draft in memory. Double-click the document title in the top bar or touch and hold it to rename the active document there. In Files, press F2, double-click the active row, or touch and hold a file row to edit its name in the sidebar. Enter applies it and Esc cancels. An × closes an open document or removes a closed entry from the list. Ctrl+Tab switches between open documents. Use **Sidebar files** under **Settings → Files & recovery** to show file history.
+By default the Files sidebar lists open documents. The current document has a stronger highlight. Closed files in the history have no colored background. Use New Document at the top to choose a save location first. The plus below the list creates an untitled draft in memory. Double-click, double-tap or touch and hold the document title in the top bar to rename it. In Files, double-tap or touch and hold a file row to rename it, including closed files in history. With a keyboard or mouse, use F2 or double-click the active row. Enter applies it and Esc cancels. An × closes an open document or removes a closed entry from the list. Ctrl+Tab switches between open documents. Use **Sidebar files** under **Settings → Files & recovery** to show file history.
 
 The stack-minus button at the right of the file toolbar opens **Clear closed history**. Use **Include temporary drafts** to also clear recovery entries and schedule their deletion. The dialog keeps temporary drafts by default. A row’s × removes that entry from history or closes its open tab. Markdown names appear without their extension. Renaming a Markdown file keeps its extension on disk.
 
@@ -75,6 +75,8 @@ Press F10 or choose **Enter focus mode** in the OniMD menu to hide the main tool
 ### Nintendo Switch
 
 The Switch build runs as Homebrew on the first-generation Switch. For direct Logitech K380 (Y-R0056) input it uses the KeyboardTaco HCI module and MissionControl 0.16.2 on the supported Horizon 21.1.0 / Atmosphère 1.12.2 emuMMC. Use the KeyboardTaco source version that supports refreshing the input address while the module is running.
+
+Keyboard input from a Home Menu forwarder uses the KeyboardTaco HCI v8 module. Replace the NRO at the forwarder's configured path, install the embedded module from **Onigiri → Keyboard**, and restart into the selected emuMMC. The forwarder's service access list must allow `ktaco:in`.
 
 Copy `OniMD.nro` into `/switch/OniMD/` and `KeyboardTacoClassic.nro` into `/switch/KeyboardTaco/` to see both branded entries in hbmenu. If you have the Switch ZIP, extract its `switch` folder to the SD card root. For quick access, highlight OniMD in hbmenu and press **X** to favorite it. You can also choose **Onigiri → Homebrew Menu favorites → Add favorite** inside OniMD. [Homebrew Menu favorite format](https://github.com/switchbrew/nx-hbmenu/blob/master/common/menu-entry.c)
 

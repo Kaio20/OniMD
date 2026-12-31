@@ -4,7 +4,7 @@ Hello! OniMD is a free and open-source Markdown editor under the **AGPL-3.0**. F
 
 ## Start writing
 
-- **Live** formats Markdown as you write. **Edit** shows the Markdown source.
+- **Live** formats Markdown as you write. **Edit** also formats the text and keeps every Markdown marker visible.
 - **Files**, **Outline**, and **Format** help you manage documents, jump to headings, and format text.
 - **Writing suggestions** offers word completion, synonyms, translation, and offline spellcheck in English and German.
 - Click a task checkbox in **Live** to mark it done. OniMD also supports Obsidian-style note links and highlights.

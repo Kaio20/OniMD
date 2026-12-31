@@ -15,6 +15,7 @@
 #include "setup.h"
 #endif
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <charconv>
@@ -108,7 +109,7 @@ constexpr std::array writingViewIcons{PhosphorIcons::Icon::bookOpen, PhosphorIco
 enum class Panel { files, outline, format, writing, search };
 constexpr std::array sidebarPanelKeys{"files", "outline", "format", "writing"};
 enum class Mode { edit, live };
-enum class LinePresentation { source, liveSource, preview };
+enum class LinePresentation { edit, liveSource, preview };
 enum class Action { sidebar, files, outline, format, writing, smaller, larger, mode, search, undo, redo, onigiri, settings };
 
 enum class FormatScope { inlineText, linePrefix, fencedBlock, divider };
@@ -342,6 +343,34 @@ struct Canvas {
         return static_cast<float>(result) / supersampling;
     }
 
+#ifdef __SWITCH__
+    struct RenderedText {
+        TTF_Font* face = nullptr;
+        std::string text;
+        std::uint32_t color = 0;
+        Texture texture{nullptr, SDL_DestroyTexture};
+        int width = 0;
+        int height = 0;
+
+        std::size_t bytes() const { return static_cast<std::size_t>(width) * height * 4; }
+    };
+    static constexpr std::size_t textCacheBudget = 12 * 1024 * 1024;
+    std::vector<RenderedText> renderedText = std::vector<RenderedText>(256);
+    std::size_t renderedTextBytes = 0;
+    std::size_t nextTextEviction = 0;
+#endif
+
+    void clearTextures()
+    {
+        icons.clear();
+        spellingWaveTexture.reset();
+#ifdef __SWITCH__
+        for (auto& entry : renderedText) entry = {};
+        renderedTextBytes = 0;
+        nextTextEviction = 0;
+#endif
+    }
+
     struct WidthEntry {
         std::string text;
         int size = 0;
@@ -354,7 +383,12 @@ struct Canvas {
     float width(std::string_view value, int size, int style = TTF_STYLE_NORMAL)
     {
         if (value.empty()) return 0;
-        if (value.size() > 96) return measureWidth(value, size, style);
+#ifdef __SWITCH__
+        constexpr std::size_t maxCachedWidthLength = 512;
+#else
+        constexpr std::size_t maxCachedWidthLength = 96;
+#endif
+        if (value.size() > maxCachedWidthLength) return measureWidth(value, size, style);
         const auto hash = std::hash<std::string_view>{}(value);
         auto& entry = widths[(hash ^ (static_cast<std::size_t>(size) * 131 + style)) % widths.size()];
         if (entry.size != size || entry.style != style || entry.text != value) {
@@ -399,17 +433,43 @@ struct Canvas {
 
     float render(std::string_view value, TTF_Font* face, float x, float baseline, SDL_Color ink)
     {
+        const auto draw = [&](SDL_Texture* texture, int width, int height) {
+            const SDL_FRect target{x, baseline - static_cast<float>(TTF_FontAscent(face)) / supersampling,
+                                   static_cast<float>(width) / supersampling,
+                                   static_cast<float>(height) / supersampling};
+            if (texture) SDL_RenderCopyF(renderer, texture, nullptr, &target);
+            return target.w;
+        };
+#ifdef __SWITCH__
+        const auto color = (std::uint32_t{ink.r} << 24) | (std::uint32_t{ink.g} << 16) |
+                           (std::uint32_t{ink.b} << 8) | ink.a;
+        const auto hash = std::hash<std::string_view>{}(value) ^ std::hash<TTF_Font*>{}(face) ^ color;
+        auto& entry = renderedText[hash % renderedText.size()];
+        if (entry.texture && entry.face == face && entry.color == color && entry.text == value) {
+            return draw(entry.texture.get(), entry.width, entry.height);
+        }
+#endif
         Surface pixels(TTF_RenderUTF8_Blended(face, std::string(value).c_str(), ink), SDL_FreeSurface);
         if (!pixels) return 0;
-        const SDL_FRect target{x, baseline - static_cast<float>(TTF_FontAscent(face)) / supersampling,
-                               static_cast<float>(pixels->w) / supersampling,
-                               static_cast<float>(pixels->h) / supersampling};
         Texture texture(SDL_CreateTextureFromSurface(renderer, pixels.get()), SDL_DestroyTexture);
-        if (texture) {
-            SDL_SetTextureScaleMode(texture.get(), SDL_ScaleModeLinear);
-            SDL_RenderCopyF(renderer, texture.get(), nullptr, &target);
+        if (texture) SDL_SetTextureScaleMode(texture.get(), SDL_ScaleModeLinear);
+#ifdef __SWITCH__
+        const auto bytes = static_cast<std::size_t>(pixels->w) * pixels->h * 4;
+        if (texture && bytes <= textCacheBudget) {
+            renderedTextBytes -= entry.bytes();
+            entry = {};
+            while (renderedTextBytes > textCacheBudget - bytes) {
+                auto& evicted = renderedText[nextTextEviction];
+                renderedTextBytes -= evicted.bytes();
+                evicted = {};
+                nextTextEviction = (nextTextEviction + 1) % renderedText.size();
+            }
+            entry = {face, std::string(value), color, std::move(texture), pixels->w, pixels->h};
+            renderedTextBytes += bytes;
+            return draw(entry.texture.get(), entry.width, entry.height);
         }
-        return target.w;
+#endif
+        return draw(texture.get(), pixels->w, pixels->h);
     }
 
     static std::string missingLabel(std::uint32_t codepoint)
@@ -784,10 +844,11 @@ struct LineLayout {
 };
 
 void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t begin, std::size_t limit,
-                  int base, bool source, std::optional<std::size_t> caret,
-                  bool highlight = false, int nesting = 0, bool linksOnly = false)
+                  int base, LinePresentation presentation, std::optional<std::size_t> caret,
+                  bool highlight = false, int nesting = 0)
 {
     const auto line = layout.source.substr(0, limit);
+    const bool source = presentation != LinePresentation::preview;
     constexpr std::array markers{
         std::pair<std::string_view, int>{"***", TTF_STYLE_BOLD | TTF_STYLE_ITALIC},
         std::pair<std::string_view, int>{"___", TTF_STYLE_BOLD | TTF_STYLE_ITALIC},
@@ -804,7 +865,7 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
     };
     const auto editingRange = [&](std::size_t start, std::size_t end) {
         if (!source) return false;
-        if (!caret || (*caret >= start && *caret <= end)) return true;
+        if (presentation == LinePresentation::edit || !caret || (*caret >= start && *caret <= end)) return true;
         const auto gapStart = *caret < start ? *caret : end;
         const auto gapEnd = *caret < start ? start : *caret;
         return layout.source.find_first_not_of(" \t", gapStart) >= gapEnd;
@@ -817,13 +878,13 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
         if (comment != comments.end() && comment->first <= i) {
             addPlain(i);
             plain = std::min(limit, comment->second);
-            if (editingRange(comment->first, plain)) layout.add(i, plain, base, linksOnly ? Tone::text : Tone::markup);
+            if (editingRange(comment->first, plain)) layout.add(i, plain, base, Tone::markup);
             i = plain - 1;
             continue;
         }
         if (line[i] == '\\' && i + 1 < limit && isPunctuation(line[i + 1])) {
             addPlain(i);
-            if (source) layout.add(i, i + 1, base, linksOnly ? Tone::text : Tone::markup);
+            if (source) layout.add(i, i + 1, base, Tone::markup);
             plain = ++i;
             continue;
         }
@@ -887,10 +948,8 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
                    (line[end - 1] == '`' || (end + token.size() < limit && line[end + token.size()] == '`'))) {
                 end = line.find(token, end + token.size());
             }
-            if (end != std::string_view::npos) layout.spellingExcluded.emplace_back(i, end + token.size());
-            if (end != std::string_view::npos && linksOnly) {
-                i = end + token.size() - 1;
-            } else if (end != std::string_view::npos) {
+            if (end != std::string_view::npos) {
+                layout.spellingExcluded.emplace_back(i, end + token.size());
                 addPlain(i);
                 const bool showMarkers = editingRange(i, end + token.size());
                 if (showMarkers) layout.add(i, body, base, Tone::markup);
@@ -922,7 +981,7 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
                 }
             }
         }
-        if (linksOnly || nesting >= 8) continue;
+        if (nesting >= 8) continue;
         for (const auto& [token, format] : markers) {
             if (line.substr(i, token.size()) != token) continue;
             if (i > begin && line[i - 1] == token.front()) continue;
@@ -935,14 +994,14 @@ void layoutInline(LineLayout& layout, const TextRanges& comments, std::size_t be
                    std::isalnum(static_cast<unsigned char>(line[end + token.size()]))))) {
                 end = line.find(token, end + token.size());
             }
-            if (end == std::string_view::npos && !source) continue;
-            if (end == std::string_view::npos && i != begin && !isSpace(line[i - 1])) continue;
+            if (end == std::string_view::npos && (presentation != LinePresentation::liveSource ||
+                (i != begin && !isSpace(line[i - 1])))) continue;
             const auto contentEnd = std::min(limit, end);
             const auto markerEnd = end == std::string_view::npos ? limit : end + token.size();
             const bool showMarkers = end == std::string_view::npos ? source : editingRange(i, markerEnd);
             addPlain(i);
             if (showMarkers) layout.add(i, body, base, Tone::markup);
-            layoutInline(layout, comments, body, contentEnd, base | format, source, caret,
+            layoutInline(layout, comments, body, contentEnd, base | format, presentation, caret,
                          highlight || token == "==", nesting + 1);
             plain = markerEnd;
             if (showMarkers) {
@@ -960,21 +1019,16 @@ LineLayout layoutLine(Canvas& canvas, std::string_view line, int size, LinePrese
                       std::optional<std::size_t> caret, bool boldHeadings)
 {
     LineLayout layout{canvas, line, size, {}, 0, false, false, {}, {}};
-    const bool source = presentation == LinePresentation::liveSource;
-    if (presentation == LinePresentation::source && !code) {
-        layoutInline(layout, comments, 0, line.size(), TTF_STYLE_NORMAL, true, {}, false, 0, true);
-        return layout;
-    }
+    const bool edit = presentation == LinePresentation::edit;
     if (code) {
-        if (!code || !fence || presentation != LinePresentation::preview) {
-            layout.add(0, line.size(), TTF_STYLE_NORMAL, code && presentation != LinePresentation::source
-                       ? Tone::accent : Tone::text);
+        if (!fence || presentation != LinePresentation::preview) {
+            layout.add(0, line.size(), TTF_STYLE_NORMAL, edit && fence ? Tone::markup : Tone::accent);
         }
         return layout;
     }
     if (isHorizontalRule(line)) {
-        layout.rule = !source;
-        if (source) layout.add(0, line.size(), TTF_STYLE_NORMAL, Tone::markup);
+        layout.rule = presentation != LinePresentation::liveSource;
+        if (presentation != LinePresentation::preview) layout.add(0, line.size(), TTF_STYLE_NORMAL, Tone::markup);
         return layout;
     }
 
@@ -982,10 +1036,10 @@ LineLayout layoutLine(Canvas& canvas, std::string_view line, int size, LinePrese
     const int level = startsInComment ? 0 : headingLevel(line);
     int base = level && boldHeadings ? TTF_STYLE_BOLD : TTF_STYLE_NORMAL;
     const auto prefix = startsInComment ? 0 : blockPrefixEnd(line, level, list);
-    const bool editBlockPrefix = caret && *caret < prefix;
-    if (editBlockPrefix) layout.add(0, prefix, TTF_STYLE_NORMAL, Tone::markup);
+    const bool showBlockPrefix = edit || (caret && *caret < prefix);
+    if (showBlockPrefix) layout.add(0, prefix, TTF_STYLE_NORMAL, Tone::markup);
     if (list) {
-        if (!editBlockPrefix) {
+        if (!showBlockPrefix) {
             layout.gap(0, list->marker, static_cast<float>(list->depth * (size + 6)));
             if (!list->checkbox || list->ordered()) {
                 const auto marker = liveListMarker(*list);
@@ -1006,14 +1060,14 @@ LineLayout layoutLine(Canvas& canvas, std::string_view line, int size, LinePrese
         layout.continuationIndent = layout.width;
         if (list->checked) base |= TTF_STYLE_STRIKETHROUGH;
     } else if (level) {
-        if (!editBlockPrefix) layout.gap(0, prefix, 0);
+        if (!showBlockPrefix) layout.gap(0, prefix, 0);
     } else if (prefix) {
         base |= TTF_STYLE_ITALIC;
-        layout.quote = !editBlockPrefix;
+        layout.quote = !showBlockPrefix;
         if (layout.quote) layout.gap(0, prefix, static_cast<float>(std::max(12, size / 2 + 5)));
         layout.continuationIndent = layout.width;
     }
-    layoutInline(layout, comments, prefix, line.size(), base, source, caret);
+    layoutInline(layout, comments, prefix, line.size(), base, presentation, caret);
     return layout;
 }
 
@@ -1129,7 +1183,10 @@ WrappedLine wrapLine(LineLayout line, float width, int firstHeight, int rowHeigh
             position = stop == span.text.size() ? SpanPosition{position.index + 1}
                                                 : SpanPosition{position.index, stop};
         }
-        if (split == end) row.end = line.source.size();
+        if (split == end) {
+            row.end = line.source.size();
+            row.rule = line.rule;
+        }
         sourceStart = row.end;
         start = split;
     }
@@ -1330,6 +1387,12 @@ fs::path historyPath()
     return settings.empty() ? fs::path{} : settings.parent_path() / "file-history.txt";
 }
 
+fs::path lastSaveDirectoryPath()
+{
+    const auto settings = settingsPath();
+    return settings.empty() ? fs::path{} : settings.parent_path() / "last-save-directory.txt";
+}
+
 fs::path temporaryDirectory()
 {
 #ifdef _WIN32
@@ -1377,6 +1440,11 @@ struct HistoryEntry {
 struct FileRow {
     fs::path file;
     std::optional<std::size_t> tab;
+
+    bool refersTo(const FileRow& other) const
+    {
+        return tab ? tab == other.tab : !other.tab && samePath(file, other.file);
+    }
 };
 
 struct InlineRename {
@@ -1438,7 +1506,45 @@ struct TouchGesture {
 };
 
 constexpr auto touchHold = 450ms;
-constexpr int touchSlop = 10;
+constexpr auto doubleTapInterval = 350ms;
+constexpr int touchSlop = 8;
+constexpr int doubleTapSlop = 20;
+
+int touchDistance(SDL_Point a, SDL_Point b)
+{
+    return std::max(std::abs(a.x - b.x), std::abs(a.y - b.y));
+}
+
+struct TouchTaps {
+    struct Tap {
+        SDL_Point point;
+        Clock::time_point time;
+    };
+    std::optional<Tap> previous;
+
+    int count(SDL_Point point, Clock::time_point now)
+    {
+        if (previous && now - previous->time <= doubleTapInterval &&
+            touchDistance(previous->point, point) <= doubleTapSlop) {
+            reset();
+            return 2;
+        }
+        previous = Tap{point, now};
+        return 1;
+    }
+
+    void reset() { previous.reset(); }
+};
+
+struct PendingFileTap {
+    FileRow row;
+    Clock::time_point deadline;
+};
+
+bool isFingerEvent(Uint32 type)
+{
+    return type == SDL_FINGERDOWN || type == SDL_FINGERMOTION || type == SDL_FINGERUP;
+}
 constexpr int touchMenuButtonWidth = 72;
 constexpr int selectAllButtonWidth = 100;
 constexpr std::array touchMenuLabels{"Cut", "Copy", "Paste", "Select all"};
@@ -1455,7 +1561,11 @@ private:
 #ifdef __SWITCH__
     SwitchKeyboard switchKeyboard;
     std::optional<HidTouchState> switchFinger;
+    std::optional<u64> switchTouchSample;
+    SDL_Scancode nativeArrow = SDL_SCANCODE_UNKNOWN;
+    Clock::time_point nativeArrowRepeatAt{};
     bool pollSwitchTouch(SDL_Event& event, bool foreground);
+    bool pollNativeArrowRepeat(SDL_Event& event, Clock::time_point now);
     void showKeyboardDialog();
 #endif
     bool waitForInput(SDL_Event& event, int timeout = -1, bool acceptKeyboard = true);
@@ -1528,7 +1638,7 @@ private:
     bool boldHeadings = false;
     bool showScrollbar = true;
     bool largerUi = defaultLargerUi;
-    std::optional<int> scrollbarGrab;
+    std::optional<double> scrollbarGrab;
     bool showHistory = false;
 #ifdef _WIN32
     bool systemFileDialogs = false;
@@ -1565,6 +1675,8 @@ private:
     int settingsScroll = 0;
     int dropdownScroll = 0;
     std::optional<TouchGesture> touch;
+    TouchTaps touchTaps;
+    std::optional<PendingFileTap> pendingFileTap;
     std::optional<SDL_Point> touchMenu;
 
     EditorTab& tab() { return tabs[activeTab]; }
@@ -1653,6 +1765,7 @@ private:
     std::optional<Link> linkAtPointer(bool webLinks);
     bool clickLink(bool webLinks);
     bool save(std::size_t index, fs::path target = {});
+    bool saveManually(fs::path target = {});
     void saveAs();
     void open(fs::path file);
     void openReference(ReferenceDoc reference);
@@ -1760,7 +1873,8 @@ private:
     void shortcut(SDL_Keysym key);
     void changeTextZoom(int steps);
     void action(Action value);
-    void click(int clicks, bool fromTouch = false);
+    void click(int clicks, std::optional<Clock::time_point> touchTime = {});
+    void checkFileTap(Clock::time_point now);
     void placeCaret(bool extend);
     std::optional<std::size_t> taskAtPointer();
     bool clickTask();
@@ -1769,6 +1883,7 @@ private:
     void scrollBy(ScrollArea area, int y);
     void scroll(int delta);
     void mouseWheel(const SDL_MouseWheelEvent& event);
+    SDL_Point fingerPoint(const SDL_TouchFingerEvent& event) const;
     void fingerEvent(const SDL_TouchFingerEvent& event, Clock::time_point now);
     void moveTouch(SDL_Point point);
     void checkTouchHold(Clock::time_point now);
@@ -1899,12 +2014,12 @@ WrappedLine App::layout(std::size_t row)
     const auto line = document().line(row);
     const bool code = document().codeLines[row];
     const bool active = !tab().referenceDoc && row == document().rowAt(document().cursor);
-    const auto presentation = mode == Mode::edit ? LinePresentation::source
+    const auto presentation = mode == Mode::edit ? LinePresentation::edit
         : active ? LinePresentation::liveSource : LinePresentation::preview;
     const auto caret = presentation == LinePresentation::liveSource
         ? std::optional{document().cursor - document().lines[row]} : std::nullopt;
     const auto& comments = document().commentRanges[row];
-    const int level = presentation != LinePresentation::source && !code &&
+    const int level = !code &&
         (comments.empty() || comments.front().first != 0) ? headingLevel(line) : 0;
     const int size = fontSize(level);
     const int rowHeight = naturalLineHeight(size, level == 0 ? 11 : 10);
@@ -2598,11 +2713,24 @@ bool App::save(std::size_t index, fs::path target)
     return true;
 }
 
+bool App::saveManually(fs::path target)
+{
+    if (!save(activeTab, std::move(target))) return false;
+    const auto stateFile = lastSaveDirectoryPath();
+    std::error_code error;
+    if (!stateFile.empty()) fs::create_directories(stateFile.parent_path(), error);
+    if (stateFile.empty() || error ||
+        !writeFileAtomically(stateFile, document().path.parent_path().u8string(), false)) {
+        setStatus("Document saved. Could not remember the save folder.");
+    }
+    return true;
+}
+
 void App::saveAs()
 {
     if (tab().referenceDoc) return;
     const auto target = saveLocation(tab().name());
-    if (!target.empty()) save(activeTab, target);
+    if (!target.empty()) saveManually(target);
 }
 
 void App::open(fs::path file)
@@ -3011,49 +3139,86 @@ bool App::pollSwitchTouch(SDL_Event& event, bool foreground)
 {
     if (!foreground) {
         switchFinger.reset();
+        switchTouchSample.reset();
+        touchTaps.reset();
+        pendingFileTap.reset();
         if (touch) {
             touch.reset();
-            scrollbarGrab.reset();
+            stopDragging();
             mouseX = mouseY = -1;
         }
         return false;
     }
 
-    HidTouchScreenState state{};
-    if (hidGetTouchScreenStates(&state, 1) == 0) return false;
+    // libnx returns the newest sample first. Replay unread samples so a release
+    // and a second press between frames remain distinct even if the ID is reused.
+    HidTouchScreenState states[17];
+    const auto count = hidGetTouchScreenStates(states, std::size(states));
+    if (count == 0) return false;
+    for (auto index = switchTouchSample ? count : 1; index > 0; --index) {
+        const auto& state = states[index - 1];
+        if (switchTouchSample && state.sampling_number <= *switchTouchSample) continue;
+        switchTouchSample = state.sampling_number;
 
-    const HidTouchState* contact = nullptr;
-    for (int i = 0; i < state.count; ++i) {
-        const auto& candidate = state.touches[i];
-        if (candidate.attributes & HidTouchAttribute_End) continue;
-        if (!switchFinger || candidate.finger_id == switchFinger->finger_id) {
+        const HidTouchState* contact = nullptr;
+        for (int i = 0; i < state.count; ++i) {
+            const auto& candidate = state.touches[i];
+            if (switchFinger ? candidate.finger_id != switchFinger->finger_id
+                             : (candidate.attributes & HidTouchAttribute_End) != 0) continue;
             contact = &candidate;
             break;
         }
-    }
 
-    Uint32 type;
-    if (!switchFinger) {
-        if (!contact) return false;
-        type = SDL_FINGERDOWN;
-    } else if (!contact) {
-        contact = &*switchFinger;
-        type = SDL_FINGERUP;
-    } else {
-        if (contact->x == switchFinger->x && contact->y == switchFinger->y) return false;
-        type = SDL_FINGERMOTION;
+        Uint32 type;
+        if (!switchFinger) {
+            if (!contact) continue;
+            type = SDL_FINGERDOWN;
+        } else if (!contact || (contact->attributes & HidTouchAttribute_End)) {
+            if (!contact) contact = &*switchFinger;
+            type = SDL_FINGERUP;
+        } else {
+            if (contact->x == switchFinger->x && contact->y == switchFinger->y) continue;
+            type = SDL_FINGERMOTION;
+        }
+
+        event = {};
+        event.tfinger.type = type;
+        event.tfinger.touchId = 1;
+        event.tfinger.fingerId = contact->finger_id;
+        // The digitizer uses 1280 by 720 handheld coordinates.
+        event.tfinger.x = contact->x / 1280.0f;
+        event.tfinger.y = contact->y / 720.0f;
+
+        if (type == SDL_FINGERUP) switchFinger.reset();
+        else switchFinger = *contact;
+        return true;
     }
+    return false;
+}
+
+bool App::pollNativeArrowRepeat(SDL_Event& event, Clock::time_point now)
+{
+    const auto* pressed = SDL_GetKeyboardState(nullptr);
+    auto arrow = nativeArrow;
+    if (arrow == SDL_SCANCODE_UNKNOWN || !pressed[arrow]) {
+        arrow = pressed[SDL_SCANCODE_UP] ? SDL_SCANCODE_UP :
+                pressed[SDL_SCANCODE_DOWN] ? SDL_SCANCODE_DOWN : SDL_SCANCODE_UNKNOWN;
+    }
+    if (arrow != nativeArrow) {
+        nativeArrow = arrow;
+        nativeArrowRepeatAt = now + switchArrowRepeatDelay;
+    }
+    if (arrow == SDL_SCANCODE_UNKNOWN || now < nativeArrowRepeatAt) return false;
 
     event = {};
-    event.tfinger.type = type;
-    event.tfinger.touchId = 1;
-    event.tfinger.fingerId = contact->finger_id;
-    // The Switch digitizer reports coordinates in its 1280 by 720 handheld space.
-    event.tfinger.x = contact->x / 1280.0f;
-    event.tfinger.y = contact->y / 720.0f;
-
-    if (type == SDL_FINGERUP) switchFinger.reset();
-    else switchFinger = *contact;
+    event.key.type = SDL_KEYDOWN;
+    event.key.state = SDL_PRESSED;
+    event.key.repeat = 1;
+    event.key.keysym.scancode = arrow;
+    event.key.keysym.sym = arrow == SDL_SCANCODE_UP ? SDLK_UP : SDLK_DOWN;
+    event.key.keysym.mod = SDL_GetModState();
+    nativeArrowRepeatAt += switchArrowRepeatInterval;
+    if (nativeArrowRepeatAt <= now) nativeArrowRepeatAt = now + switchArrowRepeatInterval;
     return true;
 }
 #endif
@@ -3077,18 +3242,44 @@ bool App::readInput(SDL_Event& event, int timeout, bool acceptKeyboard)
 {
 #ifdef __SWITCH__
     const auto deadline = Clock::now() + std::chrono::milliseconds(std::max(timeout, 0));
+    const auto nativeArrowEvent = [&] {
+        // KeyboardTaco pushes its own repeat events without an SDL window ID.
+        return event.type == SDL_KEYDOWN && event.key.windowID != 0 &&
+               (event.key.keysym.sym == SDLK_UP || event.key.keysym.sym == SDLK_DOWN);
+    };
+    const auto useSdlEvent = [&] {
+        if (!nativeArrowEvent()) return true;
+        if (event.key.repeat) return false;
+        if (acceptKeyboard) {
+            nativeArrow = event.key.keysym.scancode;
+            nativeArrowRepeatAt = Clock::now() + switchArrowRepeatDelay;
+        }
+        return true;
+    };
+
     do {
         const auto focus = appletGetFocusState();
+        const bool inFocus = focus == AppletFocusState_InFocus;
         const bool touchActive = focus != AppletFocusState_OutOfFocus && focus != AppletFocusState_Background;
-        switchKeyboard.setForeground(focus == AppletFocusState_InFocus);
+        switchKeyboard.setForeground(inFocus);
         switchKeyboard.update(acceptKeyboard);
-        if (pollSwitchTouch(event, touchActive) || SDL_PollEvent(&event)) return true;
-        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (!inFocus || !acceptKeyboard) nativeArrow = SDL_SCANCODE_UNKNOWN;
+        while (SDL_PollEvent(&event)) {
+            if (useSdlEvent()) return true;
+        }
+        if (pollSwitchTouch(event, touchActive)) return true;
+        const auto now = Clock::now();
+        if (inFocus && acceptKeyboard && pollNativeArrowRepeat(event, now)) return true;
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count();
         if (timeout >= 0 && remaining <= 0) return false;
         const int interval = switchKeyboard.waitMilliseconds();
-        const int delay = touchActive ? (interval < 0 ? 8 : std::min(8, interval)) : (interval < 0 ? 250 : interval);
+        int delay = touchActive ? (interval < 0 ? 8 : std::min(8, interval)) : (interval < 0 ? 250 : interval);
+        if (nativeArrow != SDL_SCANCODE_UNKNOWN) {
+            const auto repeatWait = std::chrono::ceil<std::chrono::milliseconds>(nativeArrowRepeatAt - now);
+            delay = std::clamp(static_cast<int>(repeatWait.count()), 1, delay);
+        }
         const int wait = timeout < 0 ? delay : static_cast<int>(std::min<long long>(remaining, delay));
-        if (SDL_WaitEventTimeout(&event, wait)) return true;
+        if (SDL_WaitEventTimeout(&event, wait) && useSdlEvent()) return true;
     } while (true);
 #else
     (void)acceptKeyboard;
@@ -3111,6 +3302,7 @@ std::optional<std::string> App::promptText(const char* title, std::string value,
     Document field;
     field.reset(std::move(value));
     field.move(field.text.size(), true);
+    TouchTaps taps;
     auto edited = Clock::now();
     const auto& ink = palette();
     for (;;) {
@@ -3157,9 +3349,12 @@ std::optional<std::string> App::promptText(const char* title, std::string value,
             if (SDL_PointInRect(&point, &close)) return {};
             if (SDL_PointInRect(&point, &accept)) return field.text;
             if (SDL_PointInRect(&point, &input)) {
-                placeFieldCaret(canvas, input, field, point.x, true,
-                                event.type == SDL_MOUSEBUTTONUP && event.button.clicks > 1);
                 edited = Clock::now();
+                const bool doubleClick = event.type == SDL_FINGERUP ? taps.count(point, edited) > 1
+                                                                   : event.button.clicks > 1;
+                placeFieldCaret(canvas, input, field, point.x, true, doubleClick);
+            } else {
+                taps.reset();
             }
         }
     }
@@ -3182,8 +3377,10 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
     if (error) current = start;
     if (!fs::is_directory(current, error)) current = fs::current_path(error);
     std::vector<std::pair<fs::path, bool>> entries;
-    int first = 0;
+    int listScroll = 0;
     int selected = -1;
+    TouchTaps taps;
+    std::optional<TouchGesture> browserTouch;
     bool allFiles = false;
     Document address;
     address.reset(current.u8string());
@@ -3226,8 +3423,9 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
         std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
             return a.second != b.second ? a.second : a.first < b.first;
         });
-        first = 0;
+        listScroll = 0;
         selected = -1;
+        taps.reset();
     };
     navigate(current);
     std::vector<fs::path> locations{current};
@@ -3293,12 +3491,14 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
         const SDL_Rect list{box.x + 12, listTop, box.w - 24, visible * touchTarget};
         canvas.fill(list, ink.background);
         canvas.text("Name", list.x + 10, list.y - 25, 14, ink.muted);
-        const int maxFirst = std::max(0, static_cast<int>(entries.size()) - visible);
-        first = std::clamp(first, 0, maxFirst);
-        for (int i = first; i < std::min(first + visible, static_cast<int>(entries.size())); ++i) {
-            const SDL_Rect row{box.x + 12, listTop + (i - first) * touchTarget, box.w - 24, touchTarget};
-            if (selected == i || hit(row)) canvas.fill(row, selected == i ? ink.selection : ink.hover);
-            SDL_RenderSetClipRect(canvas.renderer, &row);
+        const int maxScroll = std::max(0, static_cast<int>(entries.size()) - visible) * touchTarget;
+        listScroll = std::clamp(listScroll, 0, maxScroll);
+        for (int i = listScroll / touchTarget; i < static_cast<int>(entries.size()); ++i) {
+            const SDL_Rect row{list.x, list.y + i * touchTarget - listScroll, list.w, touchTarget};
+            SDL_Rect clip{};
+            if (!SDL_IntersectRect(&row, &list, &clip)) break;
+            SDL_RenderSetClipRect(canvas.renderer, &clip);
+            if (selected == i || hit(clip)) canvas.fill(row, selected == i ? ink.selection : ink.hover);
             canvas.icon(entries[i].second ? PhosphorIcons::Icon::folder : PhosphorIcons::Icon::list,
                         row.x + 20, row.y + row.h / 2, ink.accent);
             canvas.text(entries[i].first.filename().u8string(), row.x + 40, row.y + 12, 16, ink.text);
@@ -3314,9 +3514,10 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
             canvas.text(allFiles ? "All files" : "Markdown and text", type.x + 10, type.y + 13, 15, ink.text);
             canvas.icon(PhosphorIcons::Icon::down, type.x + type.w - 19, type.y + type.h / 2, ink.muted);
         }
-        if (maxFirst > 0) {
+        if (maxScroll > 0) {
             const int thumb = std::max(14, list.h * visible / static_cast<int>(entries.size()));
-            canvas.fill({list.x + list.w - 4, list.y + (list.h - thumb) * first / maxFirst, 3, thumb}, ink.muted);
+            const int offset = static_cast<int>((list.h - thumb) * (listScroll / static_cast<double>(maxScroll)));
+            canvas.fill({list.x + list.w - 4, list.y + offset, 3, thumb}, ink.muted);
         }
         const auto* label = saving ? "Save" : folder ? "Select folder" : "Open";
         canvas.fill(accept, ink.selection);
@@ -3332,7 +3533,40 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
         handleGamepadDevice(event);
         if (event.type == SDL_WINDOWEVENT && changesWindowGeometry(event.window.event)) resize();
         if (event.type == SDL_MOUSEMOTION) { mouseX = event.motion.x; mouseY = event.motion.y; }
-        if (event.type == SDL_MOUSEWHEEL) first -= event.wheel.y * 3;
+        if (event.type == SDL_MOUSEWHEEL && event.wheel.which != SDL_TOUCH_MOUSEID) {
+            listScroll -= event.wheel.y * 3 * touchTarget;
+            taps.reset();
+        }
+        if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+            browserTouch.reset();
+            taps.reset();
+        }
+        int touchClicks = 0;
+        if (isFingerEvent(event.type)) {
+            const auto& finger = event.tfinger;
+            const auto point = fingerPoint(finger);
+            if (event.type == SDL_FINGERDOWN) {
+                if (!browserTouch) {
+                    const auto area = SDL_PointInRect(&point, &list) ? ScrollArea::sidebar : ScrollArea::none;
+                    browserTouch = TouchGesture{finger.touchId, finger.fingerId, point, point, Clock::now(), area, false};
+                }
+                continue;
+            }
+            if (!browserTouch || browserTouch->device != finger.touchId || browserTouch->finger != finger.fingerId) continue;
+            auto& gesture = *browserTouch;
+            if (gesture.phase == TouchPhase::pending && touchDistance(point, gesture.start) >= touchSlop) {
+                gesture.phase = TouchPhase::scrolling;
+                taps.reset();
+            }
+            if (gesture.phase == TouchPhase::scrolling && gesture.area == ScrollArea::sidebar) {
+                listScroll = std::clamp(listScroll + gesture.last.y - point.y, 0, maxScroll);
+                gesture.last = point;
+            }
+            if (event.type != SDL_FINGERUP) continue;
+            if (gesture.phase == TouchPhase::pending) touchClicks = taps.count(point, Clock::now());
+            browserTouch.reset();
+            if (!touchClicks) continue;
+        }
         int action = -1;
         int row = -1;
         bool activateRow = false;
@@ -3377,7 +3611,8 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
             }
             if ((key.sym == SDLK_UP || key.sym == SDLK_DOWN) && !entries.empty()) {
                 selected = std::clamp(selected + (key.sym == SDLK_UP ? -1 : 1), 0, static_cast<int>(entries.size()) - 1);
-                first = std::clamp(first, std::max(0, selected - visible + 1), selected);
+                listScroll = std::clamp(listScroll, std::max(0, selected - visible + 1) * touchTarget,
+                                        selected * touchTarget);
                 focusField(nullptr);
                 if (!entries[selected].second) {
                     setFieldText(filename, entries[selected].first.filename().u8string());
@@ -3386,14 +3621,13 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
             }
         }
         if ((event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) || event.type == SDL_FINGERUP) {
-            const SDL_Point point = event.type == SDL_FINGERUP
-                ? SDL_Point{static_cast<int>(event.tfinger.x * width), static_cast<int>(event.tfinger.y * height)}
+            const SDL_Point point = event.type == SDL_FINGERUP ? fingerPoint(event.tfinger)
                 : SDL_Point{event.button.x, event.button.y};
             if (SDL_PointInRect(&point, &close)) return {};
             if (SDL_PointInRect(&point, &nav[0]) && navEnabled[0]) navigate(locations[--locationIndex]);
             if (SDL_PointInRect(&point, &nav[1]) && navEnabled[1]) navigate(locations[++locationIndex]);
             if (SDL_PointInRect(&point, &nav[2])) action = 0;
-            const bool doubleClick = event.type == SDL_MOUSEBUTTONUP && event.button.clicks > 1;
+            const bool doubleClick = event.type == SDL_FINGERUP ? touchClicks > 1 : event.button.clicks > 1;
             if (SDL_PointInRect(&point, &go)) action = 3;
             if (SDL_PointInRect(&point, &location)) {
                 placeFieldCaret(canvas, location, address, point.x, focused == &address, doubleClick);
@@ -3417,8 +3651,8 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
                 focusField(&filename);
             }
             if (SDL_PointInRect(&point, &list)) {
-                row = first + (point.y - listTop) / touchTarget;
-                activateRow = event.type == SDL_MOUSEBUTTONUP && event.button.clicks > 1;
+                row = (listScroll + point.y - listTop) / touchTarget;
+                activateRow = doubleClick;
             }
         }
         if (row >= 0 && row < static_cast<int>(entries.size())) {
@@ -3435,8 +3669,8 @@ fs::path App::browsePath(bool folder, std::string_view suggested, const fs::path
             }
         }
         if (action == 0 && navEnabled[2]) goTo(parent);
-        if (action == 1) first -= visible;
-        if (action == 2) first += visible;
+        if (action == 1) listScroll -= list.h;
+        if (action == 2) listScroll += list.h;
         if (action == 6) {
             const auto name = promptText("New folder", "", "Create");
             if (!name || name->empty()) continue;
@@ -3498,8 +3732,13 @@ std::optional<fs::path> App::nativeFileDialog(bool folder, std::string_view sugg
     SDL_SysWMinfo info{};
     SDL_VERSION(&info.version);
     std::array<wchar_t, 32768> selected{};
-    const auto filename = fs::u8path(suggested).filename().wstring();
-    std::copy_n(filename.begin(), std::min(filename.size(), selected.size() - 1), selected.begin());
+    const bool saving = !suggested.empty();
+    auto filename = fs::u8path(suggested).filename();
+    const bool useSaveFolder = saving && !startFolder.empty();
+    // An absolute filename takes precedence over the dialog's remembered Windows folder.
+    if (useSaveFolder) filename = startFolder / filename;
+    const auto filenameText = filename.wstring();
+    std::copy_n(filenameText.begin(), std::min(filenameText.size(), selected.size() - 1), selected.begin());
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = window && SDL_GetWindowWMInfo(window, &info) ? info.info.win.window : nullptr;
@@ -3541,9 +3780,8 @@ std::optional<fs::path> App::nativeFileDialog(bool folder, std::string_view sugg
     dialog.lpstrFilter = L"Markdown (*.md;*.markdown)\0*.md;*.markdown\0Text files (*.txt)\0*.txt\0All files\0*.*\0";
     dialog.lpstrFile = selected.data();
     dialog.nMaxFile = static_cast<DWORD>(selected.size());
-    dialog.lpstrInitialDir = start.c_str();
+    dialog.lpstrInitialDir = useSaveFolder ? nullptr : start.c_str();
     dialog.lpstrDefExt = L"md";
-    const bool saving = !suggested.empty();
     dialog.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
                    (saving ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     if (saving ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog)) return fs::path(selected.data());
@@ -3555,13 +3793,22 @@ std::optional<fs::path> App::nativeFileDialog(bool folder, std::string_view sugg
 fs::path App::saveLocation(std::string_view suggested)
 {
     std::error_code error;
-    fs::create_directories(documentsDirectory(), error);
+    std::string storedDirectory;
+    fs::path start;
+    if (readMarkdown(lastSaveDirectoryPath(), storedDirectory)) start = fs::u8path(storedDirectory);
+    if (!absolutePath(start) || !fs::is_directory(start, error)) {
+        start = document().path.parent_path();
+        if (!fs::is_directory(start, error)) {
+            start = documentsDirectory();
+            fs::create_directories(start, error);
+        }
+    }
 #ifdef _WIN32
     if (systemFileDialogs) {
-        if (const auto path = nativeFileDialog(false, suggested)) return *path;
+        if (const auto path = nativeFileDialog(false, suggested, start)) return *path;
     }
 #endif
-    auto target = browsePath(false, suggested);
+    auto target = browsePath(false, suggested, start);
     if (target.empty()) return {};
     const bool exists = fs::exists(target, error);
     if (error || (exists && !fs::is_regular_file(target, error))) {
@@ -3641,7 +3888,7 @@ void App::newSavedDocument()
     if (target.empty()) return;
     const auto previous = activeTab;
     newDocument();
-    if (save(activeTab, target)) return;
+    if (saveManually(target)) return;
     auto error = std::move(status);
     removeTab(activeTab);
     activate(previous);
@@ -3653,7 +3900,7 @@ std::optional<std::size_t> App::renameRowIndex(const std::vector<FileRow>& rows)
     if (!inlineRename || inlineRename->inTitle) return {};
     const auto& target = inlineRename->row;
     for (std::size_t i = 0; i < rows.size(); ++i) {
-        if (target.tab ? rows[i].tab == target.tab : !rows[i].tab && samePath(rows[i].file, target.file)) return i;
+        if (target.refersTo(rows[i])) return i;
     }
     return {};
 }
@@ -4556,8 +4803,8 @@ void App::showKeyboardDialog()
             if (installed) {
                 message = "Restart into the selected emuMMC profile, then open OniMD.";
             } else if (!switchKeyboard.available()) {
-                message = "The KeyboardTaco module must be running.";
-                buttons.emplace_back(Button::setup, "Set up KeyboardTaco");
+                message = switchKeyboard.inputProblem();
+                if (switchKeyboard.needsSetup()) buttons.emplace_back(Button::setup, "Set up KeyboardTaco");
             } else {
                 if (message.empty()) {
                     message = switchKeyboard.connected() ? "K380 connected." :
@@ -4569,7 +4816,7 @@ void App::showKeyboardDialog()
                     buttons.emplace_back(Button::connect, "Connect");
                 buttons.emplace_back(Button::scan, "Pair a keyboard");
                 buttons.emplace_back(Button::address, "Enter Bluetooth address");
-                if (!switchKeyboard.canChangeAddress())
+                if (!switchKeyboard.canChangeAddress() || !switchKeyboard.hasServiceManagerInput())
                     buttons.emplace_back(Button::setup, "Update KeyboardTaco");
             }
         }
@@ -5461,7 +5708,7 @@ void App::shortcut(SDL_Keysym key)
         case SDLK_o: openDialog(); return;
         case SDLK_s:
             if (extend) saveAs();
-            else save(activeTab);
+            else saveManually();
             return;
         case SDLK_w:
             if (extend) closeAll(false);
@@ -5703,8 +5950,10 @@ void App::action(Action value)
     revealCursor = true;
 }
 
-void App::click(int clicks, bool fromTouch)
+void App::click(int clicks, std::optional<Clock::time_point> touchTime)
 {
+    const bool fromTouch = touchTime.has_value();
+    const auto previousFileTap = std::exchange(pendingFileTap, std::nullopt);
     writing.highlighted.reset();
     if (clickRemovedDraftReport()) return;
     if (inlineRename) {
@@ -5755,7 +6004,7 @@ void App::click(int clicks, bool fromTouch)
         clickSettings();
         return;
     }
-    if (clicks > 1 && hit(titleNameRect())) {
+    if (clicks > 1 && hit(fromTouch ? titleRenameRect() : titleNameRect())) {
         startRename({{}, activeTab}, true);
         return;
     }
@@ -5785,7 +6034,7 @@ void App::click(int clicks, bool fromTouch)
         if (panel == Panel::files) {
             if (hit(fileToolbarRect(0))) { newSavedDocument(); return; }
             if (hit(fileToolbarRect(1))) { openDialog(); return; }
-            if (hit(fileToolbarRect(2))) { save(activeTab); return; }
+            if (hit(fileToolbarRect(2))) { saveManually(); return; }
 
             if (hit(fileToolbarRect(clearHistoryButton))) {
                 confirmClearHistory();
@@ -5798,6 +6047,15 @@ void App::click(int clicks, bool fromTouch)
                 if (mouseX >= panelWidth() - 56) {
                     if (item.tab) closeTab(*item.tab);
                     else removeHistoryEntries({item.file});
+                } else if (touchTime && (!item.tab || !tabs[*item.tab].referenceDoc)) {
+                    touchTaps.reset();
+                    if (previousFileTap && item.refersTo(previousFileTap->row) &&
+                        *touchTime <= previousFileTap->deadline) {
+                        startRename(item);
+                    } else {
+                        // Opening a history entry or activating a clipped tab can move the tapped row.
+                        pendingFileTap = PendingFileTap{item, *touchTime + doubleTapInterval};
+                    }
                 } else if (clicks > 1 && item.tab && *item.tab == activeTab) {
                     startRename(item);
                 } else if (item.tab) {
@@ -5832,13 +6090,28 @@ void App::click(int clicks, bool fromTouch)
         const auto modifiers = SDL_GetModState();
         const bool extend = (modifiers & KMOD_SHIFT) != 0;
         const bool webLinks = tab().referenceDoc || (!fromTouch && (modifiers & (KMOD_CTRL | KMOD_GUI)));
-        if (clicks == 1 && (clickTask() || (!extend && clickLink(webLinks)))) return;
+        if ((clicks == 1 || fromTouch) && (clickTask() || (!extend && clickLink(webLinks)))) return;
         placeCaret(extend);
-        if (clicks > 1) selectWordOrLine(clicks);
+        if (clicks > 1) {
+            selectWordOrLine(clicks);
+            if (fromTouch && document().hasSelection()) touchMenu = SDL_Point{mouseX, mouseY};
+        }
         if (!fromTouch) {
             dragging = true;
             SDL_CaptureMouse(SDL_TRUE);
         }
+    }
+}
+
+void App::checkFileTap(Clock::time_point now)
+{
+    if (!pendingFileTap || touch || now <= pendingFileTap->deadline) return;
+    const auto pending = std::exchange(pendingFileTap, std::nullopt);
+    if (!sidebarVisible() || panel != Panel::files || settings || inlineRename) return;
+    if (pending->row.tab) {
+        if (*pending->row.tab < tabs.size() && *pending->row.tab != activeTab) activate(*pending->row.tab);
+    } else if (showHistory) {
+        open(pending->row.file);
     }
 }
 
@@ -6094,7 +6367,9 @@ bool App::startScrollbarDrag()
     if (!limit) return false;
 
     const auto thumb = scrollbarThumb(track, limit);
-    scrollbarGrab = hit(thumb) ? mouseY - thumb.y : thumb.h / 2;
+    // Keep the exact scroll position when the displayed thumb was rounded to a pixel.
+    const auto offset = (track.h - thumb.h) * (std::clamp(tab().scrollY, 0, limit) / static_cast<double>(limit));
+    scrollbarGrab = hit(thumb) ? mouseY - track.y - offset : thumb.h / 2.0;
     dragScrollbar();
     return true;
 }
@@ -6106,8 +6381,8 @@ void App::dragScrollbar()
     if (!limit || SDL_RectEmpty(&track)) return;
     const int travel = track.h - scrollbarThumb(track, limit).h;
     if (travel > 0) {
-        const int offset = std::clamp(mouseY - track.y - *scrollbarGrab, 0, travel);
-        tab().scrollY = static_cast<int>(std::lround(limit * (offset / static_cast<double>(travel))));
+        const auto offset = std::clamp(mouseY - track.y - *scrollbarGrab, 0.0, static_cast<double>(travel));
+        tab().scrollY = static_cast<int>(std::lround(limit * (offset / travel)));
     }
     revealCursor = false;
 }
@@ -6150,6 +6425,7 @@ void App::scroll(int delta)
 void App::mouseWheel(const SDL_MouseWheelEvent& event)
 {
     if (touch || event.which == SDL_TOUCH_MOUSEID) return;
+    pendingFileTap.reset();
     const int direction = event.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1;
     if (settings || !(SDL_GetModState() & (KMOD_CTRL | KMOD_GUI))) {
         wheelZoomRemainder = 0;
@@ -6171,13 +6447,17 @@ void App::mouseWheel(const SDL_MouseWheelEvent& event)
     if ((zoom == minZoom && delta < 0) || (zoom == maxZoom && delta > 0)) wheelZoomRemainder = 0;
 }
 
-void App::fingerEvent(const SDL_TouchFingerEvent& event, Clock::time_point now)
+SDL_Point App::fingerPoint(const SDL_TouchFingerEvent& event) const
 {
-    const SDL_Point point{
+    return {
         std::clamp(static_cast<int>(std::lround(event.x * width)), 0, width - 1),
         std::clamp(static_cast<int>(std::lround(event.y * height)), 0, height - 1)
     };
+}
 
+void App::fingerEvent(const SDL_TouchFingerEvent& event, Clock::time_point now)
+{
+    const auto point = fingerPoint(event);
     if (event.type == SDL_FINGERDOWN) {
         if (touch) return;
         stopDragging();
@@ -6186,12 +6466,16 @@ void App::fingerEvent(const SDL_TouchFingerEvent& event, Clock::time_point now)
         const bool overDraftReport = !removedDrafts.empty() && hit(removedDraftReportRect());
         const auto area = overDraftReport ? ScrollArea::none : scrollArea();
         const bool onScrollbar = area == ScrollArea::editor && startScrollbarDrag();
-        const bool canSelect = (!settings && !inlineRename && !tab().referenceDoc && hit(titleNameRect())) ||
+        const bool canSelect = (!settings && !inlineRename && !tab().referenceDoc && hit(titleRenameRect())) ||
             (area == ScrollArea::editor && !onScrollbar && !taskAtPointer()) ||
             (area == ScrollArea::sidebar && panel == Panel::files && !inlineRename &&
              mouseX < panelWidth() - 56 && fileRowAtPointer(fileRows().size()));
         touch = TouchGesture{event.touchId, event.fingerId, point, point, now, area, canSelect};
-        if (onScrollbar) touch->phase = TouchPhase::scrollbar;
+        if (onScrollbar) {
+            pendingFileTap.reset();
+            touchTaps.reset();
+            touch->phase = TouchPhase::scrollbar;
+        }
         return;
     }
     if (!touch || event.touchId != touch->device || event.fingerId != touch->finger) return;
@@ -6200,9 +6484,10 @@ void App::fingerEvent(const SDL_TouchFingerEvent& event, Clock::time_point now)
     if (event.type == SDL_FINGERUP) {
         checkTouchHold(now);
         const auto phase = touch->phase;
+        const auto pressedAt = touch->pressedAt;
         touch.reset();
         if (phase == TouchPhase::scrollbar) scrollbarGrab.reset();
-        if (phase == TouchPhase::pending) click(1, true);
+        if (phase == TouchPhase::pending) click(touchTaps.count(point, pressedAt), pressedAt);
         else if (phase == TouchPhase::selecting) touchMenu = point;
         mouseX = mouseY = -1;
     }
@@ -6214,9 +6499,9 @@ void App::moveTouch(SDL_Point point)
     mouseX = point.x;
     mouseY = point.y;
     if (gesture.phase == TouchPhase::pending) {
-        const int x = std::abs(point.x - gesture.start.x);
-        const int y = std::abs(point.y - gesture.start.y);
-        if (std::max(x, y) < touchSlop) return;
+        if (touchDistance(point, gesture.start) < touchSlop) return;
+        pendingFileTap.reset();
+        touchTaps.reset();
         touchMenu.reset();
         gesture.phase = TouchPhase::scrolling;
     }
@@ -6237,6 +6522,8 @@ void App::checkTouchHold(Clock::time_point now)
 {
     if (!touch || touch->phase != TouchPhase::pending || !touch->canSelect ||
         now - touch->pressedAt < touchHold) return;
+    pendingFileTap.reset();
+    touchTaps.reset();
     if (touch->area == ScrollArea::none) {
         touch->phase = TouchPhase::handled;
         startRename({{}, activeTab}, true);
@@ -6272,6 +6559,11 @@ int App::waitTimeout(Clock::time_point now) const
     if (touch && touch->phase == TouchPhase::pending && touch->canSelect) {
         const int remaining = static_cast<int>(std::max(0ms,
             std::chrono::ceil<std::chrono::milliseconds>(touch->pressedAt + touchHold - now)).count());
+        timeout = timeout < 0 ? remaining : std::min(timeout, remaining);
+    }
+    if (pendingFileTap && !touch) {
+        const int remaining = static_cast<int>(std::max(0ms, std::chrono::ceil<std::chrono::milliseconds>(
+            pendingFileTap->deadline - now)).count());
         timeout = timeout < 0 ? remaining : std::min(timeout, remaining);
     }
     const bool touchSelecting = touch && touch->phase == TouchPhase::selecting;
@@ -6597,7 +6889,8 @@ void App::drawFileSidebar()
         const SDL_Rect row{8, y + 2, side - 16, rowHeight - 5};
         const bool current = item.tab && *item.tab == activeTab;
         const auto& file = item.tab ? tabs[*item.tab].document.path : item.file;
-        const bool selected = selectedHistory && samePath(*selectedHistory, file);
+        const bool selected = (selectedHistory && samePath(*selectedHistory, file)) ||
+                              (pendingFileTap && item.refersTo(pendingFileTap->row));
         const bool mouseOver = mouseY >= fileListTop && mouseY < add.y && hit(row);
         if (current || selected || item.tab) {
             canvas.fill(row, current ? ink.selection : selected ? ink.active : ink.openTab);
@@ -6673,7 +6966,7 @@ void App::drawDocument()
         const auto wrapped = layout(row);
         const auto start = doc.lines[row];
         const auto& comments = doc.commentRanges[row];
-        const bool heading = mode == Mode::live && !doc.codeLines[row] &&
+        const bool heading = !doc.codeLines[row] &&
                              (comments.empty() || comments.front().first != 0) && headingLevel(doc.line(row));
         auto misspelled = checkSpelling ? spellingWords(row, wrapped.spellingExcluded) : TextRanges{};
         if (!misspelled.empty()) {
@@ -6718,7 +7011,10 @@ void App::drawDocument()
                 }
             }
 
-            if (line.rule) canvas.fill({x, y + height / 2, area.w, 1}, ink.border);
+            if (line.rule) {
+                const int ruleStart = mode == Mode::edit ? static_cast<int>(std::ceil(line.width)) + 8 : 0;
+                if (ruleStart < area.w) canvas.fill({x + ruleStart, y + height / 2, area.w - ruleStart, 1}, ink.border);
+            }
             if (line.quote) canvas.fill({x, y + 3, 2, height - 6}, ink.accent);
             for (const auto& span : line.spans) {
                 const auto shade = span.tone == Tone::text ? (heading ? ink.heading : ink.text)
@@ -7042,7 +7338,8 @@ void App::drawSettings()
                 canvas.fill({x + 6, y + 11, 12, 2}, ink.accent);
                 canvas.text(label, x + 34, rect.y + 12, 16, shade);
                 const auto* state = switchKeyboard.connected() ? "Connected" :
-                                    switchKeyboard.available() ? "Disconnected" : "Setup required";
+                                    switchKeyboard.available() ? "Disconnected" :
+                                    switchKeyboard.needsSetup() ? "Setup required" : "Unavailable";
                 canvas.text(state, rect.x + rect.w - canvas.width(state, 14) - 6, rect.y + 13, 14, ink.muted);
                 continue;
             }
@@ -7309,6 +7606,7 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
         // Include keystrokes queued during startup in the first frame.
         const bool hasEvent = waitForInput(event, firstFrame ? 0 : waitTimeout(Clock::now()));
         if (hasEvent) {
+            const auto eventDeadline = Clock::now() + 8ms;
             do {
                 if (isCloseRequest(event)) {
                     running = !closeAll(true);
@@ -7320,6 +7618,8 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                         wheelZoomRemainder = 0;
                         stopDragging();
                         touch.reset();
+                        touchTaps.reset();
+                        pendingFileTap.reset();
                         writing.highlighted.reset();
 
                     } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED && themeMode == ThemeMode::automatic && !colorInput) {
@@ -7351,6 +7651,8 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                     break;
                 case SDL_MOUSEBUTTONDOWN:
                     if (touch || event.button.which == SDL_TOUCH_MOUSEID) break;
+                    pendingFileTap.reset();
+                    touchTaps.reset();
                     mouseX = event.button.x;
                     mouseY = event.button.y;
                     if (event.button.button == SDL_BUTTON_LEFT) click(event.button.clicks);
@@ -7372,11 +7674,16 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                     }
                     break;
                 case SDL_MOUSEWHEEL: mouseWheel(event.wheel); break;
+                case SDL_RENDER_DEVICE_RESET:
+                    canvas.clearTextures();
+                    if (editorTypeface) editorTypeface->clearTextures();
+                    break;
                 case SDL_CONTROLLERDEVICEADDED:
                 case SDL_CONTROLLERDEVICEREMOVED:
                     handleGamepadDevice(event);
                     break;
                 case SDL_CONTROLLERBUTTONDOWN:
+                    pendingFileTap.reset();
 #ifdef __SWITCH__
                     if (event.cbutton.button == SDL_CONTROLLER_BUTTON_START) {
                         action(Action::onigiri);
@@ -7390,6 +7697,7 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                     }
                     break;
                 case SDL_KEYDOWN:
+                    pendingFileTap.reset();
                     if (!event.key.repeat || (event.key.keysym.sym != SDLK_F9 &&
                         event.key.keysym.sym != SDLK_F10 && event.key.keysym.sym != SDLK_F11)) {
                         shortcut(event.key.keysym);
@@ -7421,13 +7729,14 @@ int App::run(const fs::path& initialFile, const fs::path& fontOverride)
                     break;
                 }
                 }
-            } while (running && SDL_PollEvent(&event));
+            } while (running && Clock::now() < eventDeadline && waitForInput(event, 0));
         } else if (dragOutside) {
             dragSelection();
         }
         if (!running) break;
         const auto now = Clock::now();
         checkTouchHold(now);
+        checkFileTap(now);
         checkSaveDeadlines(now);
         draw();
         firstFrame = false;

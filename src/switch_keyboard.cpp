@@ -12,13 +12,10 @@
 using namespace std::chrono_literals;
 
 namespace {
-bool openPort(Service& service)
-{
-    Handle handle = INVALID_HANDLE;
-    if (R_FAILED(svcConnectToNamedPort(&handle, K380_INPUT_SERVICE))) return false;
-    serviceCreate(&service, handle);
-    return true;
-}
+// Atmosphère SM commands and results used by the KeyboardTaco bridge.
+constexpr u32 SmHasService = 65100;
+constexpr Result SmOutOfSessions = MAKERESULT(21, 3);
+constexpr Result SmNotAllowed = MAKERESULT(21, 8);
 
 u64 configuredAddress()
 {
@@ -65,6 +62,11 @@ SDL_Keymod keyModifiers(std::uint8_t hid, bool caps)
     return static_cast<SDL_Keymod>(modifiers);
 }
 
+bool verticalArrow(std::uint8_t usage)
+{
+    return usage == SDL_SCANCODE_UP || usage == SDL_SCANCODE_DOWN;
+}
+
 SDL_Keycode keySymbol(std::uint8_t usage, SDL_Scancode scancode)
 {
     if (scancode == SDL_SCANCODE_Y) return SDLK_z;
@@ -101,30 +103,81 @@ void SwitchKeyboard::setForeground(bool active)
     }
     cancel();
     closeDriver();
-    if (available()) serviceClose(&input);
-    channelOpen = false;
-    suspendKeys();
+    closeInput();
 }
 
 bool SwitchKeyboard::openInput()
 {
     if (available()) return true;
-    addressRefresh = false;
-    if (!openPort(input)) return false;
+    inputProtocolMismatch = false;
+    // SM's GetService waits for registration. Probe first so older or missing modules
+    // cannot block the editor, and use their named port when present.
+    constexpr auto name = smEncodeName(K380_INPUT_SERVICE);
+    u8 registered = 0;
+    managedInput = R_SUCCEEDED(tipcDispatchInOut(smGetServiceSessionTipc(), SmHasService, name, registered))
+                   && (registered & 1);
+    if (managedInput) {
+        inputResult = smGetService(&input, K380_INPUT_SERVICE);
+    } else {
+        Handle handle = INVALID_HANDLE;
+        inputResult = svcConnectToNamedPort(&handle, K380_INPUT_SERVICE);
+        if (R_SUCCEEDED(inputResult)) serviceCreate(&input, handle);
+    }
+    if (R_FAILED(inputResult)) return false;
+
     u32 version = 0;
-    const Result result = serviceDispatchOut(&input, K380_INPUT_START_EXTENDED, version);
-    if (R_FAILED(result) || version != K380_INPUT_EXTENDED_VERSION) {
-        serviceClose(&input);
+    inputResult = serviceDispatchOut(&input, K380_INPUT_START_EXTENDED, version);
+    inputProtocolMismatch = R_SUCCEEDED(inputResult) && version != K380_INPUT_EXTENDED_VERSION;
+    if (R_FAILED(inputResult) || inputProtocolMismatch) {
+        closeInput();
         return false;
     }
-    Service control{};
-    if (openPort(control)) {
-        const u64 query = 0;
-        u64 activeAddress = 0;
-        addressRefresh = R_SUCCEEDED(serviceDispatchInOut(&control, K380_INPUT_REFRESH_ADDRESS, query, activeAddress));
-        serviceClose(&control);
-    }
+
+    // Use this session for control commands as well as input capture.
+    const u64 query = 0;
+    u64 activeAddress = 0;
+    addressRefresh = R_SUCCEEDED(serviceDispatchInOut(&input, K380_INPUT_REFRESH_ADDRESS, query, activeAddress));
     return true;
+}
+
+void SwitchKeyboard::closeInput()
+{
+    if (available()) serviceClose(&input);
+    channelOpen = false;
+    addressRefresh = false;
+    scanCapture = false;
+    suspendKeys();
+}
+
+bool SwitchKeyboard::needsSetup() const
+{
+    const auto result = R_VALUE(inputResult);
+    return inputProtocolMismatch || result == KERNELRESULT(NotFound) ||
+           (!managedInput && result == KERNELRESULT(OutOfResource));
+}
+
+std::string SwitchKeyboard::inputProblem() const
+{
+    if (inputProtocolMismatch) return "The KeyboardTaco module needs an update.";
+    switch (R_VALUE(inputResult)) {
+    case 0:
+        return "Waiting for KeyboardTaco...";
+    case KERNELRESULT(NotFound):
+        return "The KeyboardTaco module must be running.";
+    case KERNELRESULT(OutOfSessions):
+    case SmOutOfSessions:
+        return "KeyboardTaco is in use. Close its test or the other app using it.";
+    case KERNELRESULT(OutOfResource):
+        return managedInput ? "The Switch IPC session limit was reached."
+                            : "Update KeyboardTaco for Home Menu launch.";
+    case SmNotAllowed:
+        return "The forwarder must allow the ktaco:in service.";
+    default:
+        char message[64];
+        std::snprintf(message, sizeof message, "Could not open KeyboardTaco (%04u-%04u).",
+                      2000u + R_MODULE(inputResult), R_DESCRIPTION(inputResult));
+        return message;
+    }
 }
 
 bool SwitchKeyboard::openDriver(bool notifications)
@@ -208,11 +261,10 @@ void SwitchKeyboard::pollInput(bool acceptKeys, Clock::time_point now)
 {
     for (unsigned i = 0; i < 32; ++i) {
         K380InputFrame frame{};
-        if (R_FAILED(serviceDispatchOut(&input, K380_INPUT_READ, frame))) {
-            serviceClose(&input);
-            channelOpen = false;
-            suspendKeys();
-            break;
+        inputResult = serviceDispatchOut(&input, K380_INPUT_READ, frame);
+        if (R_FAILED(inputResult)) {
+            closeInput();
+            return;
         }
         channelOpen = frame.channel_open != 0;
         if (frame.dropped || frame.kind == K380_INPUT_RESET || !channelOpen) suspendKeys();
@@ -234,14 +286,16 @@ void SwitchKeyboard::pollInput(bool acceptKeys, Clock::time_point now)
                  (key.usage >= SDL_SCANCODE_HOME && key.usage <= SDL_SCANCODE_UP) ||
                  key.usage == SDL_SCANCODE_BACKSPACE)) {
                 repeatUsage = key.usage;
-                repeatAt = now + 430ms;
+                repeatAt = now + (verticalArrow(repeatUsage) ? switchArrowRepeatDelay : 430ms);
             }
         }
         if (!acceptKeys) repeatUsage = 0;
     }
     if (acceptKeys && repeatUsage && now >= repeatAt) {
         emitKey({keyboard_taco::Source::BluetoothKeyboard, repeatUsage, true, keys.modifiers()}, true);
-        repeatAt = now + 35ms;
+        const auto interval = verticalArrow(repeatUsage) ? switchArrowRepeatInterval : 35ms;
+        repeatAt += interval;
+        if (repeatAt <= now) repeatAt = now + interval;
     }
 }
 
@@ -258,7 +312,16 @@ void SwitchKeyboard::update(bool acceptKeys)
         return;
     }
 
-    pollInput(acceptKeys && operation != Activity::loadingAddress && operation != Activity::pairing, now);
+    if (!acceptKeys) repeatUsage = 0;
+    if (now >= nextInputPoll) {
+        nextInputPoll = now + 8ms;
+        pollInput(acceptKeys && operation != Activity::loadingAddress && operation != Activity::pairing, now);
+    }
+    if (!available()) {
+        nextService = now + 1s;
+        if (operation != Activity::idle) fail("KeyboardTaco service disconnected.");
+        return;
+    }
     if (channelOpen && (operation == Activity::connecting ||
                        operation == Activity::pairing)) {
         operation = Activity::idle;
@@ -274,8 +337,9 @@ void SwitchKeyboard::update(bool acceptKeys)
 
 void SwitchKeyboard::reconnect()
 {
-    if (channelOpen || !target || !openInput()) return;
+    if (channelOpen || !target) return;
     cancel();
+    if (!openInput()) return;
     beginConnection(false);
 }
 
@@ -310,10 +374,10 @@ void SwitchKeyboard::scanForKeyboards()
     candidates.clear();
     status.clear();
     if (!openInput() || !openDriver(true)) return;
-    if (openPort(scan) && R_FAILED(serviceDispatch(&scan, K380_INPUT_SCAN_BEGIN))) serviceClose(&scan);
+    scanCapture = R_SUCCEEDED(serviceDispatch(&input, K380_INPUT_SCAN_BEGIN));
     (void)eventWait(&coreEvent, 0);
     if (R_FAILED(btdrvStartInquiry(UINT32_MAX, 10'000'000'000ULL))) {
-        if (serviceIsActive(&scan)) serviceClose(&scan);
+        closeScanCapture();
         status = "Could not search. Try again.";
         return;
     }
@@ -326,20 +390,28 @@ void SwitchKeyboard::scanForKeyboards()
 
 void SwitchKeyboard::readScanResults()
 {
-    if (!serviceIsActive(&scan)) return;
+    if (!scanCapture) return;
     for (u32 index = 0; index < K380_SCAN_CAPACITY; ++index) {
         K380ScanDevice found{};
-        if (R_FAILED(serviceDispatchInOut(&scan, K380_INPUT_SCAN_READ, index, found)) || !found.present) break;
+        if (R_FAILED(serviceDispatchInOut(&input, K380_INPUT_SCAN_READ, index, found)) || !found.present) break;
         BtdrvAddress address{};
         std::memcpy(address.address, found.address, sizeof address.address);
         addDevice(address, bluetoothName(found.name));
     }
 }
 
+void SwitchKeyboard::closeScanCapture()
+{
+    if (!scanCapture) return;
+    // Older modules end scan capture when its session closes.
+    closeInput();
+    nextService = {};
+}
+
 void SwitchKeyboard::finishScan()
 {
     readScanResults();
-    if (serviceIsActive(&scan)) serviceClose(&scan);
+    closeScanCapture();
     operation = Activity::idle;
     status = candidates.empty() ? "No K380 found. Try again or enter its address." : "Select your keyboard.";
 }
@@ -355,13 +427,8 @@ void SwitchKeyboard::pair(u64 address)
     const auto previousAddress = configuredAddress();
     u64 activeAddress = 0;
     const u64 query = 0;
-    Service control{};
-    bool canRefresh = false;
-    if (openPort(control)) {
-        canRefresh = R_SUCCEEDED(serviceDispatchInOut(&control, K380_INPUT_REFRESH_ADDRESS, query, activeAddress));
-        serviceClose(&control);
-    }
-    if (!canRefresh && address != previousAddress) {
+    addressRefresh = R_SUCCEEDED(serviceDispatchInOut(&input, K380_INPUT_REFRESH_ADDRESS, query, activeAddress));
+    if (!addressRefresh && address != previousAddress) {
         status = "Update the KeyboardTaco module to pair a new address.";
         return;
     }
@@ -372,7 +439,7 @@ void SwitchKeyboard::pair(u64 address)
     channelOpen = false;
     suspendKeys();
     target = address;
-    if (!canRefresh || activeAddress == target) {
+    if (!addressRefresh || activeAddress == target) {
         beginPairing();
     } else {
         pendingAddress = address;
@@ -509,7 +576,7 @@ void SwitchKeyboard::cancel()
 {
     if (driver && operation == Activity::scanning) (void)btdrvStopInquiry();
     if (driver && operation == Activity::pairing) (void)btdrvCancelBond(driverAddress(target));
-    if (serviceIsActive(&scan)) serviceClose(&scan);
+    closeScanCapture();
     operation = Activity::idle;
     completed = false;
     pairingPrompt = Prompt::none;
