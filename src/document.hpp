@@ -110,5 +110,22 @@ private:
 bool isHorizontalRule(std::string_view line);
 std::string normalizeText(std::string_view input);
 bool readMarkdown(const std::filesystem::path& file, std::string& contents);
-bool writeMarkdown(const std::filesystem::path& file, const std::string& contents);
-bool writeFileAtomically(const std::filesystem::path& file, const std::string& contents, bool keepBackup);
+bool writeFileAtomically(const std::filesystem::path& file, const std::string& contents);
+
+class MarkdownBackups {
+public:
+    MarkdownBackups();
+    bool save(const std::filesystem::path& file, const std::string& contents);
+    void renamed(const std::filesystem::path& from, const std::filesystem::path& to);
+    void discardAfterCleanExit() const;
+
+private:
+    struct Backup {
+        std::filesystem::path document;
+        std::filesystem::path file;
+        bool saved = false;
+    };
+
+    std::string suffix;
+    std::vector<Backup> backups;
+};

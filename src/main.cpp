@@ -1474,7 +1474,7 @@ enum SettingsRow : std::size_t {
 #ifdef __SWITCH__
     keyboardSetting, hbmenuFavoritesSetting,
 #endif
-    focusSetting, fullscreenSetting, shortcutsSetting, creditsSetting, resetDefaultsSetting, settingsRowCount
+    focusSetting, fullscreenSetting, shortcutsSetting, creditsSetting, versionSetting, resetDefaultsSetting, settingsRowCount
 };
 
 struct SettingsPageLayout {
@@ -1578,6 +1578,7 @@ private:
     float editorLineScale = 0.f;
     bool editorFontOverride = false;
     std::vector<EditorTab> tabs{EditorTab{}};
+    MarkdownBackups markdownBackups;
     std::size_t activeTab = 0;
     unsigned nextUntitled = 2;
     std::optional<fs::path> directory;
@@ -2223,7 +2224,7 @@ bool App::writeHistory(const std::vector<HistoryEntry>& updated)
         if (storage.empty()) return false;
         std::error_code error;
         fs::create_directories(storage.parent_path(), error);
-        return !error && writeFileAtomically(storage, data, false);
+        return !error && writeFileAtomically(storage, data);
     };
     const auto previousFiles = serialize(history, false);
     const auto nextFiles = serialize(updated, false);
@@ -2643,7 +2644,7 @@ bool App::writeTemporaryDraft(std::size_t index)
     const auto& file = entry.temporaryPath;
     if (file.empty() || !isTemporaryDraftPath(file, draftDirectory) ||
         !samePath(canonicalPath(file), file) ||
-        !writeFileAtomically(file, entry.document.text, false) || !changeHistory({file}, true, entry.name())) {
+        !writeFileAtomically(file, entry.document.text) || !changeHistory({file}, true, entry.name())) {
         entry.retryRecoveryAt = Clock::now() + 30s;
         setStatus("Could not store a temporary copy. Your changes remain open.");
         return false;
@@ -2698,7 +2699,7 @@ bool App::save(std::size_t index, fs::path target)
             return false;
         }
     }
-    if (error || !writeMarkdown(target, doc.text)) {
+    if (error || !markdownBackups.save(target, doc.text)) {
         setStatus("Could not save " + entry.name() + ". Your changes are still open.");
         entry.saveFailed = true;
         return false;
@@ -2720,7 +2721,7 @@ bool App::saveManually(fs::path target)
     std::error_code error;
     if (!stateFile.empty()) fs::create_directories(stateFile.parent_path(), error);
     if (stateFile.empty() || error ||
-        !writeFileAtomically(stateFile, document().path.parent_path().u8string(), false)) {
+        !writeFileAtomically(stateFile, document().path.parent_path().u8string())) {
         setStatus("Document saved. Could not remember the save folder.");
     }
     return true;
@@ -4003,6 +4004,7 @@ bool App::applyRename(const FileRow& row, std::string_view name)
         setStatus("Could not rename the file.");
         return false;
     }
+    markdownBackups.renamed(path, target);
     if (row.tab) {
         auto& entry = tabs[*row.tab];
         entry.document.path = target;
@@ -4036,7 +4038,9 @@ bool App::closeAll(bool quitting)
     }
     if (!storedAll) return false;
     inlineRename.reset();
-    if (!quitting) {
+    if (quitting) {
+        markdownBackups.discardAfterCleanExit();
+    } else {
         tabs.erase(tabs.begin() + 1, tabs.end());
         activeTab = 0;
         removeTab(0);
@@ -4636,6 +4640,7 @@ std::string_view App::settingsLabel(SettingsRow row) const
         return isFullscreen() ? "Exit fullscreen" : "Enter fullscreen";
     case shortcutsSetting: return "Shortcuts";
     case creditsSetting: return "Credits & license";
+    case versionSetting: return "Version " ONIMD_APP_VERSION;
     case resetDefaultsSetting: return "Reset to Default";
     default: return {};
     }
@@ -4754,6 +4759,10 @@ void App::activateSettingsRow(SettingsRow row)
         break;
     case shortcutsSetting: openReference(ReferenceDoc::shortcuts); break;
     case creditsSetting: openReference(ReferenceDoc::credits); break;
+    case versionSetting:
+        if (SDL_OpenURL("https://github.com/Kaio20/OniMD") != 0)
+            setStatus("Visit github.com/Kaio20/OniMD to open the project on GitHub.");
+        break;
     default:
         if (row >= colorSettings && row < resetColorsSetting) selectColor(colorRoles[row - colorSettings]);
         break;
@@ -7325,7 +7334,8 @@ void App::drawSettings()
             const bool informational = row == fileDialogSetting || (!fullscreenAvailable && row == fullscreenSetting);
 #endif
             if (!informational && (focused || hovered)) canvas.fill(rect, ink.hover);
-            const auto shade = informational ? ink.muted : row == resetColorsSetting ? ink.accent : ink.text;
+            const bool accented = row == resetColorsSetting || row == versionSetting;
+            const auto shade = informational ? ink.muted : accented ? ink.accent : ink.text;
 #ifdef __SWITCH__
             if (row == keyboardSetting) {
                 const int x = rect.x + 7, y = rect.y + 14;
@@ -7345,7 +7355,10 @@ void App::drawSettings()
             }
 #endif
             canvas.text(label, rect.x + 5, rect.y + 12, 16, shade);
-            if (row == minimalTopBarSetting || row == focusSetting || row == fullscreenSetting) {
+            if (row == versionSetting) {
+                constexpr std::string_view destination = "GitHub";
+                canvas.text(destination, rect.x + rect.w - canvas.width(destination, 14) - 6, rect.y + 13, 14, ink.muted);
+            } else if (row == minimalTopBarSetting || row == focusSetting || row == fullscreenSetting) {
                 const auto* key = row == minimalTopBarSetting ? "F9" : row == focusSetting ? "F10" : "F11";
                 canvas.text(key, rect.x + rect.w - canvas.width(key, 14) - 6, rect.y + 13, 14, ink.muted);
             } else if (settingsPage == SettingsPage::root || row == welcomeSetting ||

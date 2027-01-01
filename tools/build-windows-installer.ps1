@@ -14,7 +14,10 @@ param(
 $ErrorActionPreference = 'Stop'
 if (!$MakeNsis) {
     $compiler = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue
-    $MakeNsis = if ($compiler) { $compiler.Source } else { Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe' }
+    $portable = Join-Path $PSScriptRoot '../.tools/nsis/makensis.exe'
+    $MakeNsis = if ($compiler) { $compiler.Source }
+        elseif (Test-Path -LiteralPath $portable -PathType Leaf) { $portable }
+        else { Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe' }
 }
 if (!(Test-Path -LiteralPath $MakeNsis -PathType Leaf)) {
     throw 'Install NSIS 3 or set ONIMD_MAKENSIS to the path of makensis.exe.'

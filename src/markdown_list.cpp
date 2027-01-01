@@ -50,17 +50,32 @@ public:
         while (start < row && !document.listItems[start]) ++start;
         while (end > row + 1 && !document.listItems[end - 1]) --end;
         active = row - start;
-        for (auto index = start; index < end; ++index) lines.emplace_back(document.line(index));
+        for (auto index = start; index < end; ++index) {
+            const auto& item = document.listItems[index];
+            lines.push_back({std::string(document.line(index)), item ? item->numbering : ListNumberingRule{}});
+        }
     }
 
-    std::string& line() { return lines[active]; }
+    std::string& line() { return lines[active].text; }
 
-    void split(std::size_t selectionEnd, std::string prefix)
+    int stepAfter(const ListItem& item) const
+    {
+        for (auto index = start + active + 1; index < end; ++index) {
+            const auto& following = document.listItems[index];
+            if (!following || following->indent > item.indent) continue;
+            if (following->indent == item.indent && following->delimiter == item.delimiter &&
+                !following->numbering.restart) return following->numbering.step;
+            break;
+        }
+        return item.numbering.step;
+    }
+
+    void split(std::size_t selectionEnd, std::string prefix, int step)
     {
         std::string following = prefix + line().substr(selectionEnd);
         line().erase(column);
         ++active;
-        lines.insert(lines.begin() + active, std::move(following));
+        lines.insert(lines.begin() + active, {std::move(following), {step, false}});
         column = prefix.size();
     }
 
@@ -68,18 +83,20 @@ public:
     {
         const int difference = indentation - item.indent;
         for (auto index = active; index < lines.size(); ++index) {
-            const auto part = parseListItem(lines[index]);
-            if (index != active && !part && blank(lines[index])) continue;
+            auto& text = lines[index].text;
+            const auto part = parseListItem(text);
+            if (index != active && !part && blank(text)) continue;
             if (!part || (index != active && part->indent <= item.indent)) break;
             const auto spaces = static_cast<std::size_t>(part->indent + difference);
-            lines[index].replace(0, part->marker, spaces, ' ');
+            text.replace(0, part->marker, spaces, ' ');
             if (index == active) {
                 column = column < part->marker ? spaces : column - part->marker + spaces;
             }
         }
-        if (item.ordered()) {
+        if (item.ordered() && !item.numbering.restart) {
             const auto part = parseListItem(line());
             replaceNumber(*part, 1, active);
+            lines[active].numbering.step = 0;
         }
     }
 
@@ -95,13 +112,15 @@ public:
         std::string replacement;
         std::size_t cursor = 0;
         for (std::size_t index = 0; index < lines.size(); ++index) {
-            if (auto item = parseListItem(lines[index])) {
-                numbers.add(*item);
+            const auto& line = lines[index];
+            if (auto item = parseListItem(line.text)) {
+                // Structural edits preserve the direction and written restarts.
+                numbers.add(*item, line.numbering);
                 if (item->ordered()) replaceNumber(*item, item->ordinal, index);
             }
             if (index) replacement += '\n';
             if (index == active) cursor = replacement.size() + column;
-            replacement += lines[index];
+            replacement += line.text;
         }
         const auto begin = document.lines[start];
         const auto finish = document.lines[end - 1] + document.line(end - 1).size();
@@ -112,7 +131,11 @@ private:
     Document& document;
     std::size_t start, end, column;
     std::size_t active = 0;
-    std::vector<std::string> lines;
+    struct Line {
+        std::string text;
+        ListNumberingRule numbering;
+    };
+    std::vector<Line> lines;
 
     void replaceNumber(const ListItem& item, int number, std::size_t index)
     {
@@ -122,7 +145,7 @@ private:
         if (index == active && column > item.marker) {
             column = item.marker + value.size() + (column > oldEnd ? column - oldEnd : 0);
         }
-        lines[index].replace(item.marker, oldEnd - item.marker, value);
+        lines[index].text.replace(item.marker, oldEnd - item.marker, value);
     }
 };
 
@@ -186,20 +209,38 @@ std::optional<ListItem> parseListItem(std::string_view line)
     return item;
 }
 
-void ListNumbering::add(ListItem& item)
+void ListNumbering::add(ListItem& item, std::optional<ListNumberingRule> rule)
 {
     while (!levels.empty() && levels.back().indent > item.indent) levels.pop_back();
-    if (levels.empty() || levels.back().indent < item.indent) {
+    const bool sameLevel = !levels.empty() && levels.back().indent == item.indent;
+    const bool sameList = sameLevel && levels.back().delimiter == item.delimiter;
+    if (!sameLevel) {
         levels.push_back({item.indent, item.delimiter, item.number});
-    } else if (levels.back().delimiter != item.delimiter) {
+    } else if (!sameList) {
         levels.back() = {item.indent, item.delimiter, item.number};
     }
 
     item.depth = levels.size() - 1;
     if (item.ordered()) {
-        auto& next = levels.back().next;
-        item.ordinal = next;
-        if (next < maxNumber) ++next;
+        auto& level = levels.back();
+        if (rule) {
+            item.numbering = *rule;
+        } else if (sameList) {
+            const int difference = item.number - level.ordinal;
+            if (difference == -1 || difference == 1) {
+                item.numbering.step = difference;
+            } else if (item.number != std::clamp(level.ordinal + level.step, 0, maxNumber)) {
+                item.numbering = {1, true};
+            }
+        }
+        if (item.numbering.step) level.step = item.numbering.step;
+        if (sameList && !item.numbering.restart) {
+            level.ordinal = std::clamp(level.ordinal + level.step, 0, maxNumber);
+        } else {
+            level.ordinal = item.number;
+        }
+        item.ordinal = level.ordinal;
+        item.numbering.step = level.step;
     }
 }
 
@@ -227,10 +268,12 @@ bool continueList(Document& document)
             block.endItem();
         }
     } else {
+        const int step = block.stepAfter(*item);
+        if (item->ordered() && item->ordinal == 0 && step < 0) return false;
         auto prefix = std::string(line.substr(0, item->marker));
-        prefix += sourceMarker(*item, std::min(maxNumber, item->ordinal + 1));
+        prefix += sourceMarker(*item, std::min(maxNumber, item->ordinal + step));
         prefix += item->checkbox ? " [ ] " : " ";
-        block.split(end - document.lines[row], std::move(prefix));
+        block.split(end - document.lines[row], std::move(prefix), step);
     }
     block.commit();
     return true;

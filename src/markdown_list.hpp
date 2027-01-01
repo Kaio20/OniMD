@@ -9,6 +9,11 @@ struct Document;
 
 constexpr int markdownIndent = 4;
 
+struct ListNumberingRule {
+    int step = 0;
+    bool restart = false;
+};
+
 struct ListItem {
     int indent = 0;
     std::size_t marker = 0;
@@ -20,6 +25,7 @@ struct ListItem {
     char delimiter = '-';
     int number = -1;
     int ordinal = 1;
+    ListNumberingRule numbering;
     std::size_t depth = 0;
 
     bool ordered() const { return number >= 0; }
@@ -27,14 +33,15 @@ struct ListItem {
 
 class ListNumbering {
 public:
-    void add(ListItem& item);
+    void add(ListItem& item, std::optional<ListNumberingRule> rule = std::nullopt);
     void reset() { levels.clear(); }
 
 private:
     struct Level {
         int indent;
         char delimiter;
-        int next;
+        int ordinal;
+        int step = 1;
     };
     std::vector<Level> levels;
 };

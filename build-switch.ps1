@@ -5,7 +5,7 @@ param(
     [string] $KeyboardTacoSources,
     [string] $KeyboardTacoKip,
     [string] $BuildDirectory = (Join-Path $PSScriptRoot 'build/switch'),
-    [string] $Version = '0.1.0'
+    [string] $Version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
 )
 
 $ErrorActionPreference = 'Stop'

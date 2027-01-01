@@ -1,11 +1,22 @@
 cmake_minimum_required(VERSION 3.21)
-project(OniMD LANGUAGES CXX)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" onimd_source_version LIMIT_COUNT 1)
+project(OniMD VERSION "${onimd_source_version}" LANGUAGES CXX)
+if(NOT DEFINED ONIMD_VERSION)
+    set(ONIMD_VERSION "${PROJECT_VERSION}")
+endif()
+if(NOT ONIMD_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
+    message(FATAL_ERROR "ONIMD_VERSION must be in major.minor.patch format.")
+endif()
+set(onimd_version "${ONIMD_VERSION}")
 
 if(ONIMD_SWITCH)
     enable_language(C)
     set(ONIMD_KEYBOARD_TACO_DIR "" CACHE PATH "KeyboardTaco source directory")
     set(ONIMD_KEYBOARD_TACO_KIP "" CACHE FILEPATH "Built KeyboardTaco HCI module for on-console setup")
-    set(ONIMD_SWITCH_VERSION "0.1.0" CACHE STRING "Switch homebrew version")
+    if(DEFINED ONIMD_SWITCH_VERSION)
+        set(onimd_version "${ONIMD_SWITCH_VERSION}")
+    endif()
     if(NOT EXISTS "${ONIMD_KEYBOARD_TACO_DIR}/include/keyboard_taco/k380_input.h")
         message(FATAL_ERROR "Set ONIMD_KEYBOARD_TACO_DIR to the KeyboardTaco repository.")
     endif()
@@ -65,7 +76,7 @@ set_target_properties(OniMD PROPERTIES
     CXX_STANDARD_REQUIRED YES
     CXX_EXTENSIONS NO
 )
-target_compile_definitions(OniMD PRIVATE SDL_MAIN_HANDLED)
+target_compile_definitions(OniMD PRIVATE SDL_MAIN_HANDLED ONIMD_APP_VERSION="${onimd_version}")
 if(ONIMD_SWITCH)
     set(kt "${ONIMD_KEYBOARD_TACO_DIR}")
     target_sources(OniMD PRIVATE src/switch_keyboard.cpp
@@ -101,7 +112,7 @@ if(ONIMD_SWITCH)
     find_program(elf2nro elf2nro HINTS "$ENV{DEVKITPRO}/tools/bin" REQUIRED NO_CMAKE_FIND_ROOT_PATH)
     set(hbmenu_icon "${CMAKE_CURRENT_SOURCE_DIR}/assets/onimd-hbmenu.jpg")
     add_custom_target(OniMD_nro ALL
-        COMMAND "${nacptool}" --create "OniMD" "TacoMD" "${ONIMD_SWITCH_VERSION}" OniMD.nacp
+        COMMAND "${nacptool}" --create "OniMD" "TacoMD" "${onimd_version}" OniMD.nacp
         COMMAND "${elf2nro}" "$<TARGET_FILE:OniMD>" OniMD.nro --nacp=OniMD.nacp "--icon=${hbmenu_icon}" "--romfsdir=${asset_directory}"
         BYPRODUCTS OniMD.nro OniMD.nacp
         DEPENDS OniMD "${hbmenu_icon}" VERBATIM)

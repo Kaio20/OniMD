@@ -20,7 +20,9 @@ jobs:
           sudo apt-get install -y cmake ninja-build g++ libsdl2-dev libsdl2-ttf-dev
       - run: |
           mkdir -p build/packages
-          bash tools/build-linux-release.sh "$PWD/build/packages/OniMD-linux-x86_64.tar.gz"
+          version=${GITHUB_REF_NAME#release/v}
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then version=$(cat VERSION); fi
+          bash tools/build-linux-release.sh "$PWD/build/packages/OniMD-linux-x86_64.tar.gz" "$version"
       - uses: actions/upload-artifact@v4
         with:
           name: OniMD-linux-x86_64
@@ -42,7 +44,7 @@ jobs:
       - name: Build Switch homebrew
         run: |
           version=${GITHUB_REF_NAME#release/v}
-          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then version=0.1.0; fi
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then version=$(cat VERSION); fi
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src \
             -e DEVKITPRO=/opt/devkitpro -e DEVKITA64=/opt/devkitpro/devkitA64 \
             -e ONIMD_SWITCH_VERSION="$version" devkitpro/devkita64:20260219 bash -euc '

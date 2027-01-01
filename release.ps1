@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+$')]
-    [string]$Version = 'v0.1.0',
+    [string]$Version = ('v' + (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()),
     [ValidateSet('Windows', 'Linux', 'Switch')]
     [string[]]$Platform = @('Windows', 'Linux', 'Switch'),
     [string]$WslDistribution,
@@ -55,7 +55,7 @@ try {
         switch ($target) {
             'Windows' {
                 $package = Join-Path $workDirectory 'OniMD'
-                & (Join-Path $PSScriptRoot 'build.ps1') -OS Windows -Configuration Release -NoLaunch `
+                & (Join-Path $PSScriptRoot 'build.ps1') -OS Windows -Configuration Release -Version $Version.Substring(1) -NoLaunch `
                     -BuildDirectory (Join-Path $workDirectory 'windows') -InstallDirectory $package
                 $asset = Join-Path $workDirectory "OniMD-$Version-windows-x64.zip"
                 Compress-Archive -LiteralPath $package -DestinationPath $asset
@@ -73,9 +73,9 @@ try {
                     $wslScript = Invoke-Checked wsl.exe ($wslArgs + @('--exec', 'wslpath', '-a', $script))
                     $wslWork = Invoke-Checked wsl.exe ($wslArgs + @('--exec', 'wslpath', '-a', $workDirectory))
                     $wslAsset = "$wslWork/$(Split-Path -Leaf $asset)"
-                    Invoke-Checked wsl.exe ($wslArgs + @('--exec', 'bash', $wslScript, $wslAsset))
+                    Invoke-Checked wsl.exe ($wslArgs + @('--exec', 'bash', $wslScript, $wslAsset, $Version.Substring(1)))
                 } else {
-                    Invoke-Checked bash @($script, $asset)
+                    Invoke-Checked bash @($script, $asset, $Version.Substring(1))
                 }
             }
             'Switch' {

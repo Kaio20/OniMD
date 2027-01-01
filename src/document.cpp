@@ -3,6 +3,7 @@
 #include <cctype>
 #include <fstream>
 #include <array>
+#include <iterator>
 #include <utility>
 
 #ifdef _WIN32
@@ -629,43 +630,95 @@ bool readMarkdown(const std::filesystem::path& file, std::string& contents)
     return input.eof() && !input.bad();
 }
 
-bool writeMarkdown(const std::filesystem::path& file, const std::string& contents)
-{
-    return writeFileAtomically(file, contents, true);
-}
+namespace {
 
-bool writeFileAtomically(const std::filesystem::path& file, const std::string& contents, bool keepBackup)
+auto processId()
 {
 #ifdef _WIN32
-    const auto process = GetCurrentProcessId();
+    return GetCurrentProcessId();
 #else
-    const auto process = getpid();
+    return getpid();
 #endif
-    const auto suffix = "." + std::to_string(process) + ".tmp";
+}
+
+bool writeWithBackup(const std::filesystem::path& file, const std::string& contents,
+                     const std::filesystem::path& backup)
+{
+    const auto suffix = "." + std::to_string(processId()) + ".tmp";
     auto temporary = file;
     temporary += suffix;
-    auto backup = file;
-    backup += ".bak";
-    auto temporaryBackup = backup;
-    temporaryBackup += suffix;
 
     std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+    if (!output) return false;
     output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
     output.close();
+    std::error_code error;
     if (!output) {
+        std::filesystem::remove(temporary, error);
         return false;
     }
 
-    std::error_code error;
-    const bool replacing = keepBackup && std::filesystem::exists(file, error);
-    if (error) {
-        return false;
-    }
-    if (replacing) {
+    if (!backup.empty()) {
+        auto temporaryBackup = backup;
+        temporaryBackup += suffix;
         std::filesystem::copy_file(file, temporaryBackup, std::filesystem::copy_options::overwrite_existing, error);
         if (error || !replaceFile(temporaryBackup, backup)) {
+            std::filesystem::remove(temporaryBackup, error);
+            std::filesystem::remove(temporary, error);
             return false;
         }
     }
-    return replaceFile(temporary, file);
+    if (replaceFile(temporary, file)) return true;
+    std::filesystem::remove(temporary, error);
+    return false;
+}
+
+} // namespace
+
+bool writeFileAtomically(const std::filesystem::path& file, const std::string& contents)
+{
+    return writeWithBackup(file, contents, {});
+}
+
+MarkdownBackups::MarkdownBackups()
+    : suffix(".onimd-" + std::to_string(processId()) + "-" +
+             std::to_string(std::chrono::system_clock::now().time_since_epoch().count())) {}
+
+bool MarkdownBackups::save(const std::filesystem::path& file, const std::string& contents)
+{
+    std::error_code error;
+    const bool replacing = std::filesystem::exists(file, error);
+    if (error) return false;
+
+    auto backup = std::find_if(backups.begin(), backups.end(), [&](const Backup& entry) {
+        return entry.document == file;
+    });
+    if (backup == backups.end()) {
+        if (!replacing) return writeFileAtomically(file, contents);
+        auto backupFile = file;
+        backupFile += suffix + "-" + std::to_string(backups.size()) + ".bak";
+        backups.push_back({file, std::move(backupFile)});
+        backup = std::prev(backups.end());
+    }
+    backup->saved = writeWithBackup(file, contents, replacing ? backup->file : std::filesystem::path{});
+    return backup->saved;
+}
+
+void MarkdownBackups::renamed(const std::filesystem::path& from, const std::filesystem::path& to)
+{
+    for (auto& backup : backups) {
+        if (backup.document == from) backup.document = to;
+    }
+}
+
+void MarkdownBackups::discardAfterCleanExit() const
+{
+    for (const auto& backup : backups) {
+        if (!backup.saved) continue;
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(backup.document, error))) continue;
+        if (std::filesystem::is_regular_file(std::filesystem::symlink_status(backup.file, error))) {
+            std::filesystem::remove(backup.file, error);
+        }
+    }
 }

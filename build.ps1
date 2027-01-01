@@ -9,6 +9,8 @@ param(
 
     [string]$BuildDirectory,
     [string]$InstallDirectory,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')]
+    [string]$Version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim(),
     [switch]$NoLaunch
 )
 
@@ -42,6 +44,7 @@ $configureArguments = @(
     '-B', $buildDirectory
     '-G', 'Ninja'
     "-DCMAKE_BUILD_TYPE=$Configuration"
+    "-DONIMD_VERSION=$Version"
 )
 
 $toolsDirectory = $env:ONIMD_WINDOWS_TOOLS
