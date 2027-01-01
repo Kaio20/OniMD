@@ -46,6 +46,10 @@ OniMD writes a local recovery copy five minutes after the first unsaved edit and
 
 Removing a temporary draft from history hides it immediately and schedules deletion after the autosave interval plus ten seconds. Clear closed history lists the affected temporary drafts and their deletion status. With After typing selected, the delay is thirteen seconds. Ctrl+Z can restore an entry before the temporary copy expires. If OniMD is closed when the delay expires, it cleans up on the next launch. Clearing history leaves permanent files on disk.
 
+## Find
+
+Ctrl+F opens Find in the sidebar. Search ignores upper and lower case, including accented letters such as Ä and ä. Enter, Shift+Enter, F3 and Shift+F3 step through the results, and a row in the list jumps to that match. Click or tap in the Find field to place the caret at a letter, move it with Left, Right, Home and End, and type to change the query at that spot.
+
 ## Help
 
 On the first launch with a new profile, OniMD opens **Welcome.md**. Reopen it with **Onigiri → Welcome** beside Settings. The same menu contains Focus mode, Fullscreen, Shortcuts, and Credits & license. The Credits & license document links to the GitHub repository. Editing a built-in document creates a temporary copy on the first change. Reopen the copy from the Files sidebar or use the Onigiri menu to open the original.
@@ -96,7 +100,7 @@ The result is `build/switch/OniMD.nro`. Fonts, dictionaries, and the optional se
 
 On Windows x64, run the `OniMD-…-windows-x64-setup.exe` release asset for a per-user installation with a Start menu entry and an uninstall option in Windows Settings. The Windows ZIP is also available for portable use.
 
-Run `build.ps1` in PowerShell 7 (`pwsh`) on the target operating system. The default is Windows Debug, which opens OniMD after a successful build.
+Run `build.ps1` in PowerShell 7 (`pwsh`) on the target operating system. The default is Windows Debug, which opens OniMD after a successful build. Windows PowerShell 5.1 works as well. If that OniMD is still running, `build.ps1` stops with a short message instead of a linker error; pass `-CloseRunning` to close the instance first. A double-clicked run keeps its window open after an error until you press Enter.
 
 | Target | Command | Output |
 | --- | --- | --- |
@@ -110,7 +114,7 @@ Add `-Configuration Release` for a release build. Windows uses the portable tool
 
 ### Local Windows installer
 
-Run `.\tools\Build-LocalWindowsInstaller.ps1` in PowerShell 7.2 or newer to build a Windows installer from the current checkout. The script uses the version in `VERSION` and writes the installer to `build/release/v<version>/`. Pass `-OpenInstaller` to open the setup wizard after a successful build. NSIS 3 may be installed system-wide, placed in `.tools/nsis/`, or selected with `ONIMD_MAKENSIS`.
+Run `.\tools\Build-LocalWindowsInstaller.ps1` in PowerShell 7.2 or newer to build a Windows installer from the current checkout. The script uses the version in `VERSION` and writes the installer to `build/release/v<version>/`. Pass `-OpenInstaller` to open the setup wizard after a successful build; the last wizard page then starts OniMD, and `-KeepOpen` keeps the window readable until you press Enter. Pass `-CloseRunning` to close a running OniMD before the wizard opens. The desktop shortcut **OniMD Installer bauen** runs the same flow through `.tools\Launch-LocalWindowsInstaller.ps1`, which finds PowerShell 7 automatically. NSIS 3 may be installed system-wide, placed in `.tools/nsis/`, or selected with `ONIMD_MAKENSIS`.
 
 ### Local release packages
 

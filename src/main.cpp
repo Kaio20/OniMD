@@ -190,6 +190,37 @@ std::uint32_t utf8Codepoint(std::string_view value, std::size_t offset)
     return codepoint;
 }
 
+// Folds ASCII and Latin letters so a search finds either spelling, such as Ä and ä.
+std::uint32_t foldCodepoint(std::uint32_t codepoint)
+{
+    if (codepoint >= 'A' && codepoint <= 'Z') return codepoint + ('a' - 'A');
+    if (codepoint >= 0xC0 && codepoint <= 0xDE && codepoint != 0xD7) return codepoint + 0x20;
+    const bool upperOfPair = (codepoint >= 0x100 && codepoint <= 0x137 && codepoint % 2 == 0) ||
+        (codepoint >= 0x139 && codepoint <= 0x148 && codepoint % 2 != 0) ||
+        (codepoint >= 0x14A && codepoint <= 0x177 && codepoint % 2 == 0);
+    if (upperOfPair) return codepoint + 1;
+    return codepoint == 0x178 ? 0xFF : codepoint;
+}
+
+// Lowercases text for searching. Every folded letter keeps the number of bytes it had,
+// so a match found in the folded copy is still at the same offset in the document.
+std::string foldCase(std::string_view value)
+{
+    std::string folded;
+    folded.reserve(value.size());
+    for (std::size_t offset = 0; offset < value.size(); offset += utf8SequenceLength(value[offset])) {
+        const auto codepoint = utf8Codepoint(value, offset);
+        const auto lower = foldCodepoint(codepoint);
+        if (lower == codepoint) folded.append(value.substr(offset, utf8SequenceLength(value[offset])));
+        else if (lower < 0x80) folded += static_cast<char>(lower);
+        else {
+            folded += static_cast<char>(0xC0 | (lower >> 6));
+            folded += static_cast<char>(0x80 | (lower & 0x3F));
+        }
+    }
+    return folded;
+}
+
 bool glyphProvided(TTF_Font* face, std::uint32_t codepoint)
 {
     if (!face) return false;
@@ -1608,6 +1639,8 @@ private:
     int scrollBeforeSearch = 0;
     bool sidebarBeforeSearch = false;
     bool querySelected = false;
+    // Where the caret sits inside the search query, as an offset into query.
+    std::size_t queryCaret = 0;
     std::optional<WritingDictionary> writingDictionary;
     std::optional<TranslationDictionary> translationDictionary;
     std::optional<SpellingDictionary> spellingDictionary;
@@ -1852,6 +1885,9 @@ private:
     void closeSearch();
     void updateMatches(bool reveal);
     void addToQuery(std::string_view input);
+    std::size_t queryStep(std::size_t offset, bool backwards) const;
+    void setQueryCaretFromPointer();
+    SDL_Rect searchInputRect() const;
     void selectMatch(std::size_t index);
     void findNext(bool backwards = false);
     bool writingVisible() const { return sidebarVisible() && panel == Panel::writing; }
@@ -1978,6 +2014,12 @@ SDL_Rect App::toolbarRect(std::size_t index) const
 SDL_Rect App::searchField() const
 {
     return {12, topHeight + 12, panelWidth() - 24, touchTarget};
+}
+
+SDL_Rect App::searchInputRect() const
+{
+    const auto field = searchField();
+    return {field.x + 34, field.y + 4, field.w - 43, field.h - 8};
 }
 
 SDL_Rect App::fileToolbarRect(std::size_t index) const
@@ -2462,6 +2504,7 @@ void App::activate(std::size_t index)
     touchMenu.reset();
     closeSearch();
     query.clear();
+    queryCaret = 0;
     matches.clear();
     activeMatch.reset();
     setStatus(tab().saveFailed ? "Could not save this document. Your changes are still open." : "");
@@ -3116,6 +3159,21 @@ void placeFieldCaret(Canvas& canvas, SDL_Rect rect, Document& field, int x, bool
         auto layout = fieldLayout(canvas, field);
         field.move(layout.position(x - fieldTextX(layout, rect, field, focused)));
     }
+}
+
+// Lays out the search query so the caret and clicks use the same advances as drawing.
+LineLayout queryLayout(Canvas& canvas, std::string_view query)
+{
+    LineLayout layout{canvas, query, 16, {}, 0, false, false, {}, {}};
+    layout.add(0, query.size(), TTF_STYLE_NORMAL);
+    return layout;
+}
+
+// Where the query starts being drawn, keeping the caret inside the field.
+float queryTextX(const LineLayout& layout, SDL_Rect rect, std::size_t caret, bool selected)
+{
+    const auto reveal = selected ? layout.width : layout.pixel(caret);
+    return rect.x - std::max(0.0f, reveal - rect.w + 3);
 }
 
 SDL_Keysym dialogKey(const SDL_Event& event)
@@ -5208,6 +5266,7 @@ void App::openSearch()
     }
     sidebar = true;
     searchFocused = true;
+    queryCaret = query.size();
     querySelected = !query.empty();
     updateMatches(!query.empty());
 }
@@ -5230,8 +5289,11 @@ void App::updateMatches(bool reveal)
         panelScroll = 0;
         return;
     }
-    for (auto offset = document().text.find(query); offset != std::string::npos;
-         offset = document().text.find(query, offset + query.size())) {
+    // Search treats upper and lower case as the same letter.
+    const auto haystack = foldCase(document().text);
+    const auto needle = foldCase(query);
+    for (auto offset = haystack.find(needle); offset != std::string::npos;
+         offset = haystack.find(needle, offset + needle.size())) {
         matches.push_back(offset);
     }
     const auto at = std::lower_bound(matches.begin(), matches.end(), document().selectionStart());
@@ -5249,12 +5311,44 @@ void App::updateMatches(bool reveal)
 
 void App::addToQuery(std::string_view input)
 {
-    if (querySelected) query.clear();
+    if (querySelected) {
+        query.clear();
+        queryCaret = 0;
+    }
     querySelected = false;
     auto text = normalizeText(input);
     std::replace(text.begin(), text.end(), '\n', ' ');
-    query += text;
+    query.insert(queryCaret, text);
+    queryCaret += text.size();
     updateMatches(true);
+}
+
+// Moves the search caret to the next or previous character.
+std::size_t App::queryStep(std::size_t offset, bool backwards) const
+{
+    if (backwards) {
+        if (!offset) return 0;
+        auto start = offset - 1;
+        while (start && utf8Continuation(query[start])) --start;
+        return start;
+    }
+    auto next = offset + 1;
+    while (next < query.size() && utf8Continuation(query[next])) ++next;
+    return std::min(next, query.size());
+}
+
+// Places the search caret at the character under the pointer or finger.
+void App::setQueryCaretFromPointer()
+{
+    querySelected = false;
+    if (query.empty()) {
+        queryCaret = 0;
+        return;
+    }
+    const auto input = searchInputRect();
+    const auto layout = queryLayout(canvas, query);
+    const auto x = queryTextX(layout, input, queryCaret, false);
+    queryCaret = layout.position(static_cast<float>(mouseX) - x);
 }
 
 void App::selectMatch(std::size_t index)
@@ -5739,7 +5833,7 @@ void App::shortcut(SDL_Keysym key)
             if (searchFocused) {
                 if (querySelected) {
                     SDL_SetClipboardText(query.c_str());
-                    if (key.sym == SDLK_x) { query.clear(); querySelected = false; updateMatches(false); }
+                    if (key.sym == SDLK_x) { query.clear(); queryCaret = 0; querySelected = false; updateMatches(false); }
                 }
                 return;
             }
@@ -5771,15 +5865,30 @@ void App::shortcut(SDL_Keysym key)
     if (searchFocused) {
         if (key.sym == SDLK_RETURN || key.sym == SDLK_KP_ENTER || key.sym == SDLK_DOWN) findNext(extend);
         if (key.sym == SDLK_UP) findNext(true);
-        if (key.sym == SDLK_BACKSPACE && !query.empty()) {
-            if (querySelected) query.clear();
-            else {
-                std::size_t end = query.size() - 1;
-                while (end && utf8Continuation(query[end])) --end;
-                query.erase(end);
-            }
+        if (key.sym == SDLK_LEFT || key.sym == SDLK_RIGHT) {
+            const bool backwards = key.sym == SDLK_LEFT;
+            const auto caret = querySelected ? (backwards ? 0 : query.size()) : queryCaret;
+            queryCaret = queryStep(caret, backwards);
             querySelected = false;
-            updateMatches(true);
+        }
+        if (key.sym == SDLK_HOME) {
+            queryCaret = 0;
+            querySelected = false;
+        }
+        if (key.sym == SDLK_END) {
+            queryCaret = query.size();
+            querySelected = false;
+        }
+        if (key.sym == SDLK_BACKSPACE || key.sym == SDLK_DELETE) {
+            const auto from = querySelected ? 0 : queryCaret;
+            const auto to = querySelected ? query.size() :
+                queryStep(queryCaret, key.sym == SDLK_BACKSPACE);
+            if (from != to) {
+                query.erase(from, to - from);
+                queryCaret = from;
+                querySelected = false;
+                updateMatches(true);
+            }
         }
         return;
     }
@@ -6029,7 +6138,7 @@ void App::click(int clicks, std::optional<Clock::time_point> touchTime)
         if (panel == Panel::search) {
             if (hit(searchField())) {
                 searchFocused = true;
-                querySelected = clicks > 1 && !query.empty();
+                setQueryCaretFromPointer();
             } else if (mouseY >= searchListTop) {
                 const auto index = static_cast<std::size_t>((mouseY - searchListTop + panelScroll) / searchRowHeight);
                 if (index < matches.size()) {
@@ -7073,21 +7182,22 @@ void App::drawSearch()
     canvas.fill(field, searchFocused ? ink.selection : ink.border);
     canvas.fill({field.x + 1, field.y + 1, field.w - 2, field.h - 2}, ink.background);
     canvas.icon(PhosphorIcons::Icon::search, field.x + 17, field.y + field.h / 2, ink.muted);
-    const SDL_Rect input{field.x + 34, field.y + 4, field.w - 43, field.h - 8};
+    const auto input = searchInputRect();
     SDL_RenderSetClipRect(canvas.renderer, &input);
-    std::string_view visible = query;
-    if (visible.size() > 96) {
-        std::size_t start = visible.size() - 96;
-        while (utf8Continuation(visible[start])) ++start;
-        visible.remove_prefix(start);
+    const auto layout = queryLayout(canvas, query);
+    const auto caretOffset = querySelected ? query.size() : queryCaret;
+    const auto x = queryTextX(layout, input, caretOffset, querySelected);
+    if (searchFocused && querySelected) {
+        canvas.fill({static_cast<int>(x), input.y + 9, static_cast<int>(std::ceil(layout.width)), 22}, ink.selection);
     }
-    const int textWidth = static_cast<int>(std::ceil(canvas.width(visible, 16)));
-    const int x = input.x - std::max(0, textWidth - input.w + 3);
-    if (searchFocused && querySelected) canvas.fill({x, input.y + 9, textWidth, 22}, ink.selection);
-    canvas.text(query.empty() ? "Find in document" : visible, x, field.y + 12, 16,
-                query.empty() ? ink.muted : ink.text);
+    for (const auto& span : layout.spans) {
+        if (x + span.left + span.width >= input.x && x + span.left < input.x + input.w) {
+            canvas.text(span.visible(), x + span.left, field.y + 12, 16, ink.text);
+        }
+    }
+    if (query.empty()) canvas.text("Find in document", input.x, field.y + 12, 16, ink.muted);
     if (searchFocused && !settings && !querySelected) {
-        SDL_Rect caret{x + textWidth, input.y + 10, 2, 20};
+        SDL_Rect caret{static_cast<int>(x + layout.pixel(caretOffset)), input.y + 10, 2, 20};
         canvas.fill(caret, ink.accent);
         SDL_SetTextInputRect(&caret);
     }

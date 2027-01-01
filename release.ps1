@@ -55,7 +55,7 @@ try {
         switch ($target) {
             'Windows' {
                 $package = Join-Path $workDirectory 'OniMD'
-                & (Join-Path $PSScriptRoot 'build.ps1') -OS Windows -Configuration Release -Version $Version.Substring(1) -NoLaunch `
+                & (Join-Path $PSScriptRoot 'build.ps1') -OS Windows -Configuration Release -Version $Version.Substring(1) -NoLaunch -NoPause `
                     -BuildDirectory (Join-Path $workDirectory 'windows') -InstallDirectory $package
                 $asset = Join-Path $workDirectory "OniMD-$Version-windows-x64.zip"
                 Compress-Archive -LiteralPath $package -DestinationPath $asset

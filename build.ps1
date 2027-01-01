@@ -11,10 +11,20 @@ param(
     [string]$InstallDirectory,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')]
     [string]$Version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim(),
-    [switch]$NoLaunch
+    [switch]$NoLaunch,
+    [switch]$CloseRunning,
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = 'Stop'
+
+# A double-clicked console closes the moment the script ends, so keep errors readable.
+trap {
+    Write-Host ''
+    Write-Host "build.ps1 fehlgeschlagen: $($_.Exception.Message)"
+    if (!$NoPause) { [void](Read-Host 'Enter zum Schliessen') }
+    exit 1
+}
 
 if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) {
     $hostOS = 'Windows'
@@ -36,6 +46,26 @@ if ($BuildDirectory) {
     $BuildDirectory = Join-Path $PSScriptRoot 'build'
     if ($OS -ne 'Windows') {
         $BuildDirectory = Join-Path $BuildDirectory $OS.ToLowerInvariant()
+    }
+}
+
+if ($InstallDirectory) {
+    $InstallDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDirectory)
+}
+
+# A running OniMD keeps its executable locked, so the linker and the installer cannot replace it.
+if ($hostOS -eq 'Windows') {
+    $targets = @(Join-Path $BuildDirectory 'OniMD.exe')
+    if ($InstallDirectory) { $targets += Join-Path $InstallDirectory 'OniMD.exe' }
+    $lockedBy = @(Get-CimInstance Win32_Process -Filter "Name = 'OniMD.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and $targets -contains $_.ExecutablePath })
+    if ($lockedBy) {
+        if (!$CloseRunning) {
+            throw ('OniMD laeuft noch: ' + $lockedBy[0].ExecutablePath +
+                '. Fenster schliessen oder build.ps1 mit -CloseRunning starten.')
+        }
+        foreach ($process in $lockedBy) { Stop-Process -Id $process.ProcessId -Force }
+        Start-Sleep -Milliseconds 700
     }
 }
 
@@ -96,7 +126,6 @@ try {
         throw "OniMD-Build fehlgeschlagen (Exitcode $LASTEXITCODE)."
     }
     if ($InstallDirectory) {
-        $InstallDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDirectory)
         & $cmake --install $BuildDirectory --prefix $InstallDirectory
         if ($LASTEXITCODE -ne 0) {
             throw "OniMD-Installation fehlgeschlagen (Exitcode $LASTEXITCODE)."

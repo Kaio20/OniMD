@@ -57,6 +57,8 @@ Completion is shown above the writing tools. Choose Spelling to see corrections 
 - **Enter / Shift+Enter** jumps to the next / previous result in Find.
 - **Down / Up** also moves between results in the Find field.
 - **F3 / Shift+F3** finds the next / previous result while Find is open.
+- Find ignores upper and lower case, including accented letters such as Ä and ä.
+- **Left / Right / Home / End** move the caret in the Find field. Click or tap a letter to place the caret there.
 
 ## File browser and dialogs
 
